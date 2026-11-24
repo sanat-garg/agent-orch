@@ -2350,8 +2350,9 @@ async function handleRequest(req, res) {
     const r = previews.removeDomain(pdm[1]);
     return json(res, r.error ? 400 : 200, r);
   }
-  // A chat's project preview: PUT {slug, domain} sets or moves it ('' removes it), restart redeploys, logs = last 200 lines.
-  const pvm = p.match(/^\/api\/convos\/([\w-]+)\/preview(?:\/(restart|logs))?$/);
+  // A chat's project preview: PUT {slug, domain} sets or moves it ('' removes it), restart redeploys, logs = last 200 lines,
+  // POST/DELETE extra {slug, domain} adds or drops one more address serving the same site.
+  const pvm = p.match(/^\/api\/convos\/([\w-]+)\/preview(?:\/(restart|logs|extra))?$/);
   if (pvm) {
     const c = findConvo(pvm[1]);
     if (!c) return json(res, 404, { error: 'No such chat' });
@@ -2359,6 +2360,11 @@ async function handleRequest(req, res) {
       const body = await readBody(req);
       const r = String(body.slug || '').trim() ? await previews.set(c.cwd, String(body.slug), body.domain || null) : await previews.remove(c.cwd);
       return json(res, r.error ? 400 : 200, r.error ? r : { ok: true, preview: previews.view(c.cwd), ...(r.moved && { moved: r.moved }) });
+    }
+    if (pvm[2] === 'extra' && (req.method === 'POST' || req.method === 'DELETE')) {
+      const body = await readBody(req);
+      const r = req.method === 'POST' ? await previews.addExtra(c.cwd, String(body.slug || ''), body.domain || null) : await previews.removeExtra(c.cwd, String(body.slug || ''), body.domain || '');
+      return json(res, r.error ? 400 : 200, r.error ? r : { ok: true, preview: previews.view(c.cwd) });
     }
     if (pvm[2] === 'restart' && req.method === 'POST') {
       if (!previews.view(c.cwd)) return json(res, 404, { error: 'This project has no live preview' });

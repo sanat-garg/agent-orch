@@ -15,6 +15,10 @@
 //     a redirect) keep working. `rewriteHost` swaps the old host for the new one in the project's own text files (.env*,
 //     config, README, .agent-orch notes; not task history), `onMove` commits them (server.mjs), then the app redeploys
 //     with the new PREVIEW_URL, and `set` answers once the certificate and the restart are done (or after certWaitMs).
+//   - More addresses for one site (owner, 2026-11-24: "host one website onto multiple domains"): an entry's `extra`
+//     [{slug, domain}] are served exactly like its main address (proxied, own certificate, no redirect). The main address
+//     stays the one the app is told about (PREVIEW_URL) and the one a move rewrites. Every address, main or extra, is
+//     held by one project only (`check`).
 //   - Running (detectKind): package.json with a start script → `npm start` with PORT and PREVIEW_URL (built first if it has a build
 //     script); a build script only → static files from dist/, build/ or out/; index.html (or public/index.html) → static,
 //     served in-process; index.php → `php -S`. Ports come from PORTS and stay with the project. Processes are detached,
@@ -25,7 +29,8 @@
 //   - Redeploy: `redeploy(dir)` after every commit/merge to the project's main tree (server.mjs syncGit), debounced, and
 //     skipped when HEAD hasn't moved since the last healthy deploy. `restart(dir)` always redeploys.
 // API: createPreviews({dataDir, domain (the first default), caddyfile, includeFile, exec, forbid, onChange, onMove, …}) →
-//   {domains(), addDomain(d), removeDomain(d), check(slug, dir, domain), set(dir, slug, domain), remove(dir), view(dir), list(),
+//   {domains(), addDomain(d), removeDomain(d), check(slug, dir, domain), set(dir, slug, domain), addExtra(dir, slug, domain),
+//    removeExtra(dir, slug, domain), remove(dir), view(dir), list(),
 //    setStart(dir, cmd), redeploy(dir), restart(dir), deployNow(dir), settled(dir), logs(dir), startAll(), stopAll()}.
 // Tests inject `exec` (no real sudo/caddy) and `caddyfile`/`includeFile` paths in a temp dir.
 
@@ -51,6 +56,9 @@ export function normalizeSlug(s) {
 }
 
 export const hostName = (slug, domain) => (slug === APEX ? domain : `${slug}.${domain}`);
+// Every address an entry serves: its main one first, then its extra ones.
+const addrsOf = (e) => [{ slug: e.slug, domain: e.domain }, ...(e.extra || [])];
+const sameAddr = (a, b) => a.slug === b.slug && a.domain === b.domain;
 
 // Hostnames under `domain` that the Caddyfile already serves (the owner's own sites): their first label is taken.
 export function caddySubdomains(text, domain) {
@@ -71,13 +79,18 @@ export function caddySubdomains(text, domain) {
   return out;
 }
 
-// The include file Caddy imports: one site block per preview ({slug, domain, port}), plus a redirect from
+// The include file Caddy imports: one site block per preview address ({slug, domain, port, extra}), plus a redirect from
 // <slug>.<old domain> to the preview's current address for every domain previews used to live on, so old links and
 // bookmarks get a real certificate instead of a TLS error. `taken(slug, old)` skips hosts the owner's Caddyfile serves.
 export function renderCaddy(entries, { oldDomains = [], taken = () => false } = {}) {
   const head = '# Managed by agent-orch (previews.mjs): live previews. Regenerated on every change; edits here are overwritten.\n';
-  const live = new Set(entries.map((e) => hostName(e.slug, e.domain)));
-  const blocks = entries.map((e) => [hostName(e.slug, e.domain), `\tencode gzip\n\treverse_proxy 127.0.0.1:${e.port}`]);
+  const live = new Set(), blocks = [];
+  for (const e of entries) for (const a of addrsOf(e)) {
+    const host = hostName(a.slug, a.domain);
+    if (live.has(host)) continue;
+    live.add(host);
+    blocks.push([host, `\tencode gzip\n\treverse_proxy 127.0.0.1:${e.port}`]);
+  }
   for (const e of entries) for (const a of e.aliases || []) { // a moved preview's earlier addresses
     const host = hostName(a.slug, a.domain);
     if (live.has(host) || taken(a.slug === APEX ? '' : a.slug, a.domain)) continue;
@@ -252,7 +265,7 @@ export function createPreviews({
     let caddy = '';
     try { caddy = fs.readFileSync(caddyfile, 'utf8'); } catch {}
     if (caddySubdomains(caddy, d).has(apex ? '' : slug)) return bad('Already used by another site on this server.');
-    const owner = Object.entries(store).find(([k, e]) => e.slug === slug && e.domain === d && k !== dir);
+    const owner = Object.entries(store).find(([k, e]) => k !== dir && addrsOf(e).some((a) => sameAddr(a, { slug, domain: d })));
     if (owner) return bad(`Taken by ${path.basename(owner[0])}.`);
     return { ok: true, slug, domain: d, url: url(slug, d) };
   }
@@ -270,7 +283,7 @@ export function createPreviews({
   // Certificate state per host added by this process's reloads: 'pending' until Caddy serves one, then 'ok' ('failed'
   // after certTotalMs; Caddy keeps retrying on its own, the probe doesn't).
   const certs = new Map(), certWaits = new Map();
-  const notifyHost = (host) => { for (const [dir, e] of Object.entries(store)) if (hostOf(e) === host) onChange(dir); };
+  const notifyHost = (host) => { for (const [dir, e] of Object.entries(store)) if (addrsOf(e).some((a) => hostName(a.slug, a.domain) === host)) onChange(dir); };
   function trackCerts(hosts) {
     for (const host of hosts) {
       if (certs.get(host) === 'pending') continue;
@@ -495,11 +508,13 @@ export function createPreviews({
     if (!e) return null;
     const s = st(dir);
     return { slug: e.slug, domain: e.domain, url: url(e.slug, e.domain), port: e.port, start: e.start || null, status: s.status, kind: s.kind ?? null, error: s.error ?? null, updatedAt: s.updatedAt ?? null,
-      cert: certs.get(hostOf(e)) || null };
+      cert: certs.get(hostOf(e)) || null,
+      extra: (e.extra || []).map((a) => ({ slug: a.slug, domain: a.domain, url: url(a.slug, a.domain), cert: certs.get(hostName(a.slug, a.domain)) || null })) };
   }
+  const onDomain = (d) => Object.values(store).filter((e) => addrsOf(e).some((a) => a.domain === d)).length;
 
   return {
-    domains: () => domainList.map((d) => ({ domain: d, previews: Object.values(store).filter((e) => e.domain === d).length })),
+    domains: () => domainList.map((d) => ({ domain: d, previews: onDomain(d) })),
     // A new domain for previews. Its wildcard DNS is looked up so the UI can say whether *.<domain> reaches a server.
     async addDomain(raw) {
       const d = normalizeDomain(raw);
@@ -513,7 +528,7 @@ export function createPreviews({
     removeDomain(raw) {
       const d = normalizeDomain(raw);
       if (!domainList.includes(d)) return { error: 'No such domain.' };
-      const n = Object.values(store).filter((e) => e.domain === d).length;
+      const n = onDomain(d);
       if (n) return { error: `${n} preview${n > 1 ? 's use' : ' uses'} ${d}: move or remove ${n > 1 ? 'them' : 'it'} first.` };
       if (domainList.length === 1) return { error: 'Keep at least one domain.' };
       domainList = domainList.filter((x) => x !== d);
@@ -542,10 +557,11 @@ export function createPreviews({
       if (prev?.slug === c.slug && prev.domain === c.domain) return { ok: true, ...view(dir) };
       const port = prev?.port || (await pickPort(dir));
       if (prev) await stop(dir); // while store[dir] still names the old host (its process tag)
+      const extra = (prev?.extra || []).filter((a) => !sameAddr(a, c)); // an extra address made the main one leaves the extras
       const aliases = prev ? [...(prev.aliases || []), { slug: prev.slug, domain: prev.domain }]
-        .filter((a, i, all) => !(a.slug === c.slug && a.domain === c.domain) && all.findIndex((b) => b.slug === a.slug && b.domain === a.domain) === i).slice(-5) : [];
+        .filter((a, i, all) => !sameAddr(a, c) && !extra.some((x) => sameAddr(x, a)) && all.findIndex((b) => sameAddr(a, b)) === i).slice(-5) : [];
       const cmd = start ?? prev?.start;
-      store[dir] = { slug: c.slug, domain: c.domain, port, pid: null, ...(cmd && { start: cmd }), ...(aliases.length && { aliases }) };
+      store[dir] = { slug: c.slug, domain: c.domain, port, pid: null, ...(cmd && { start: cmd }), ...(extra.length && { extra }), ...(aliases.length && { aliases }) };
       save(); // before the reload, so the entry survives if this process dies during it
       try { await applyCaddy(); } catch (err) {
         if (prev) { store[dir] = prev; queueDeploy(dir); } else delete store[dir];
@@ -570,6 +586,40 @@ export function createPreviews({
       await Promise.race([Promise.all([certReady(hostOf(store[dir])), prev ? deployed : null]), sleep(certWaitMs)]);
       return { ok: true, ...view(dir), ...(moved && { moved }) };
     },
+    // One more address serving the same site. Resolves to {ok, ...view} once its certificate is in (or after certWaitMs).
+    async addExtra(dir, raw, dom = null) {
+      const e = store[dir];
+      if (!e) return { error: 'Give the project an address first.' };
+      const c = check(raw, dir, dom);
+      if (!c.ok) return { error: c.error };
+      if (addrsOf(e).some((a) => sameAddr(a, c))) return { error: 'Already one of its addresses.' };
+      if ((e.extra || []).length >= 10) return { error: 'Up to 10 extra addresses.' };
+      const prev = { extra: e.extra, aliases: e.aliases };
+      e.extra = [...(e.extra || []), { slug: c.slug, domain: c.domain }];
+      e.aliases = (e.aliases || []).filter((a) => !sameAddr(a, c)); // an old address that redirected now serves again
+      if (!e.aliases.length) delete e.aliases;
+      save();
+      try { await applyCaddy(); } catch (err) {
+        Object.assign(e, prev);
+        for (const k of ['extra', 'aliases']) if (!e[k]) delete e[k];
+        save();
+        return { error: err.message };
+      }
+      onChange(dir);
+      await certReady(hostName(c.slug, c.domain));
+      return { ok: true, ...view(dir) };
+    },
+    async removeExtra(dir, raw, dom) {
+      const e = store[dir], slug = String(raw || '').trim() === APEX ? APEX : normalizeSlug(raw), d = normalizeDomain(dom);
+      if (!e?.extra?.some((a) => sameAddr(a, { slug, domain: d }))) return { error: 'No such extra address.' };
+      e.extra = e.extra.filter((a) => !sameAddr(a, { slug, domain: d }));
+      if (!e.extra.length) delete e.extra;
+      save();
+      forgetCert(hostName(slug, d));
+      try { await applyCaddy(); } catch (err) { log(err.message); }
+      onChange(dir);
+      return { ok: true, ...view(dir) };
+    },
     async remove(dir) {
       const e = store[dir];
       if (!e) return { ok: true };
@@ -578,7 +628,7 @@ export function createPreviews({
       save();
       live.delete(dir);
       fs.rmSync(logFile(e), { force: true });
-      forgetCert(hostOf(e));
+      for (const a of addrsOf(e)) forgetCert(hostName(a.slug, a.domain));
       try { await applyCaddy(); } catch (err) { log(err.message); }
       onChange(dir);
       return { ok: true };

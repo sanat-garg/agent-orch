@@ -3,8 +3,9 @@
 // Each project can be served at https://<slug>.<domain>, or the bare domain (slug APEX '@'). Three places:
 //   - the new-project screen offers an address (none unless the owner adds one; typed, checked live),
 //   - the chat header links to the open project's preview with a status dot,
-//   - the sidebar's "Live previews" manager lists every project's address and status (set, move, restart, logs, remove)
-//     and the owner's domains (add, remove, make default),
+//   - the sidebar's "Live previews" manager lists every project's address and status (set, move, restart, logs, remove),
+//     the extra addresses that serve the same site ("Also served at": add, remove) and the owner's domains (add, remove,
+//     make default),
 //   - a card's Inspect opens the inspector: that address in an iframe at a 390, 768 or 1280px CSS viewport width,
 //   - a card (and the inspector bar) has Copy link, and Share where navigator.share exists (phones), to send a preview on,
 //   - "Deploy from your computer" makes the tokens another machine's Claude deploys with (server: deploy.mjs); a new token's
@@ -13,7 +14,7 @@
 (() => {
   const APEX = '@';
   const PV = { domains: [], list: [], loaded: false, draft: { slug: '', skip: true, domain: null, apex: false, check: null }, timer: 0, seq: 0,
-    lastFocus: null, logsOpen: new Set(), editing: new Set(), q: '', current: null, expanded: new Set(), tokens: [], fresh: null };
+    lastFocus: null, logsOpen: new Set(), editing: new Set(), adding: new Set(), q: '', current: null, expanded: new Set(), tokens: [], fresh: null };
   const STATUS = { running: 'Live', building: 'Deploying…', waiting: 'Waiting for code', error: 'Error', stopped: 'Stopped' };
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
   const host = (v) => (v.slug === APEX ? v.domain : `${v.slug}.${v.domain}`);
@@ -395,8 +396,105 @@
     edit.title = 'Change or remove the address';
     edit.onclick = () => startEdit(c.id);
     acts.append(openA, inspect, restart, logsBtn, edit);
-    row.append(pre, acts);
+    row.append(extrasBlock(c, v), pre, acts);
     return row;
+  }
+  // "Also served at": the extra addresses that serve the same site (server previews.mjs addExtra), each with Remove, then
+  // Add address, which unfolds an address field like the editor's.
+  function extrasBlock(c, v) {
+    const name = c.title || folderName(c.cwd), extra = v.extra || [];
+    const box = el('div', 'pv-extra');
+    box.append(el('div', 'pv-extra-h', 'Also served at'));
+    if (extra.length) {
+      const list = el('div', 'pv-extra-list');
+      for (const a of extra) {
+        const item = el('div', 'pv-extra-item');
+        const link = el('a', 'pv-url', host(a));
+        link.href = a.url; link.target = '_blank'; link.rel = 'noopener';
+        item.append(link);
+        if (a.cert === 'pending') item.append(el('span', 'pv-sub', 'Certificate on its way'));
+        const rm = el('button', 'pv-addbtn danger', 'Remove');
+        rm.type = 'button';
+        rm.setAttribute('aria-label', `Stop serving ${name} at ${host(a)}`);
+        rm.onclick = async () => {
+          if (!confirm(`Stop serving ${name} at ${host(a)}?`)) return;
+          rm.disabled = true;
+          try { await api(`/api/convos/${c.id}/preview/extra`, 'DELETE', { slug: a.slug, domain: a.domain }); await load(); render(); }
+          catch (e) { toast(e.message, { kind: 'error' }); rm.disabled = false; }
+        };
+        item.append(el('span', 'pv-grow'), rm);
+        list.append(item);
+      }
+      box.append(list);
+    }
+    if (!PV.adding.has(c.id)) {
+      const add = el('button', 'pv-addbtn', 'Add address');
+      add.type = 'button';
+      add.setAttribute('aria-label', `Serve ${name} at another address`);
+      add.onclick = () => {
+        PV.adding.add(c.id); render();
+        $('pvBody').querySelector(`[data-cid="${CSS.escape(c.id)}"] .pv-extra .pv-slug`)?.focus();
+      };
+      box.append(add);
+      return box;
+    }
+    const ed = { domain: v.domain, apex: false };
+    const slugOf = () => (ed.apex ? APEX : norm(input.value));
+    const input = document.createElement('input');
+    input.className = 'pv-slug'; input.placeholder = 'my-app';
+    input.autocomplete = 'off'; input.spellcheck = false; input.autocapitalize = 'none'; input.enterKeyHint = 'done';
+    input.setAttribute('aria-label', `Another address for ${name}`);
+    const addr = addrBox(input, domainPicker(ed.domain, false, (d, apex) => {
+      Object.assign(ed, { domain: d, apex });
+      input.hidden = apex;
+      changed();
+      if (!apex) input.focus();
+    }, `Domain of the other address for ${name}`), false);
+    const check = el('div', 'pv-check');
+    check.setAttribute('aria-live', 'polite');
+    const save = el('button', 'btn small primary', 'Add');
+    save.type = 'button';
+    const cancel = el('button', 'btn small', 'Cancel');
+    cancel.type = 'button';
+    const done = () => {
+      if ($('pvBody').contains(document.activeElement)) document.activeElement.blur();
+      PV.adding.delete(c.id);
+      render();
+    };
+    cancel.onclick = done;
+    const mine = (s) => [v, ...extra].some((a) => a.slug === s && a.domain === ed.domain);
+    const rowCheck = checker();
+    const changed = () => {
+      const s = slugOf();
+      save.disabled = !s || mine(s);
+      if (!s) return renderCheck(check, null);
+      if (mine(s)) return renderCheck(check, { ok: false, error: 'Already one of its addresses.' });
+      rowCheck(ed.apex ? APEX : input.value, ed.domain, c.id, (r) => { renderCheck(check, r); if (r && !r.ok) save.disabled = true; });
+    };
+    input.addEventListener('input', () => { fit(input); changed(); });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); if (!save.disabled) save.click(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); }
+    });
+    save.onclick = async () => {
+      const slug = slugOf();
+      if (!slug) return input.focus();
+      save.disabled = true; save.textContent = 'Adding…'; // waits for the new certificate (up to ~25 s)
+      try {
+        const r = await api(`/api/convos/${c.id}/preview/extra`, 'POST', { slug, domain: ed.domain });
+        const added = (r.preview?.extra || []).find((a) => a.slug === slug && a.domain === ed.domain);
+        toast(`${name} is also at https://${host({ slug, domain: ed.domain })}.${added?.cert === 'pending' ? ' The certificate is on its way: open it in a few seconds.' : ''}`, { kind: 'success' });
+        input.blur(); PV.adding.delete(c.id);
+        await load(); render();
+      } catch (e) { renderCheck(check, { ok: false, error: e.message }); save.disabled = false; save.textContent = 'Add'; }
+    };
+    const bar = el('div', 'pv-ed-acts');
+    bar.append(el('span', 'pv-grow'), cancel, save);
+    const form = el('div', 'pv-editor');
+    form.append(addr, check, bar);
+    box.append(form);
+    changed();
+    return box;
   }
   function addRow(c) {
     const item = el('div', 'pv-item');

@@ -218,7 +218,7 @@ export function createDeployApi({ dataDir, previews, ops, log = () => {} }) {
   const tail = (dir) => (previews.logs(dir) || '').trimEnd().split('\n').slice(-LOG_TAIL).join('\n');
   const report = (dir, extra = {}) => {
     const v = previews.view(dir);
-    return { project: path.basename(dir), ...(v ? { url: v.url, status: v.status, kind: v.kind, start_command: v.start, certificate: v.cert, ...(v.error && { error: v.error }) } : { status: 'offline' }), ...extra };
+    return { project: path.basename(dir), ...(v ? { url: v.url, status: v.status, kind: v.kind, start_command: v.start, certificate: v.cert, ...(v.extra.length && { also_at: v.extra.map((x) => x.url) }), ...(v.error && { error: v.error }) } : { status: 'offline' }), ...extra };
   };
   // Give the project its address and get the commit running, then answer once it's up, failed or has taken too long.
   async function publish(dir, name, { address, start_command: start } = {}, extra = {}) {

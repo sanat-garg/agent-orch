@@ -97,6 +97,17 @@ a.side-link { text-decoration: none; box-sizing: border-box; }
 .pv-logs { margin: 0; max-height: 260px; overflow: auto; padding: 10px; border-radius: 10px; background: var(--code-bg); font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pv-logs[hidden] { display: none; }
 
+/* "Also served at": an open card's extra addresses (each with Remove), then Add address or its field. */
+.pv-extra { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin: 0 12px 10px 14px; }
+.pv-extra-h { font-size: 12px; font-weight: 600; color: var(--muted); }
+.pv-extra-list { align-self: stretch; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.pv-extra-item { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 2px 4px 2px 12px; }
+.pv-extra-item + .pv-extra-item { border-top: 1px solid var(--border); }
+.pv-extra .pv-addbtn:not(.danger) { margin-left: -8px; }
+.pv-extra-item .pv-url { align-self: center; }
+.pv-row .pv-extra .pv-editor { align-self: stretch; margin: 4px 0 0; }
+@media (pointer: coarse) { .pv-extra-item { min-height: 48px; } .pv-extra .pv-addbtn { min-height: 44px; } }
+
 /* The address editor (a card's Edit, or a list row's Add address). */
 .pv-editor { display: flex; flex-direction: column; gap: 8px; }
 .pv-row .pv-editor { margin: 0 12px 12px 14px; }

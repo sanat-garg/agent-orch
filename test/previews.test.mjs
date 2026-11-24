@@ -302,3 +302,40 @@ test('caddy: a new address waits for its certificate; a failed systemctl reload 
     assert.equal(pv.view(a), null);
   } finally { await cleanup(); adminSrv.close(); }
 });
+
+test('extra addresses: served like the main one, held by one project, follow moves, block domain removal, roll back', async () => {
+  const { pv, tmp, includeFile, bad, cleanup } = setup();
+  try {
+    const a = path.join(tmp, 'a'), b = path.join(tmp, 'b');
+    fs.mkdirSync(a); fs.mkdirSync(b);
+    await pv.addDomain('example.dev');
+    assert.match((await pv.addExtra(a, 'shop')).error, /address first/);
+    assert.equal((await pv.set(a, 'shop')).ok, true);
+    const r = await pv.addExtra(a, '@', 'example.dev');
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.extra.map((x) => x.url), ['https://example.dev']);
+    const inc = fs.readFileSync(includeFile, 'utf8'), port = pv.view(a).port;
+    assert.match(inc, new RegExp(`\\nexample\\.dev \\{\\n\\tencode gzip\\n\\treverse_proxy 127\\.0\\.0\\.1:${port}\\n\\}`)); // proxied, no redirect
+    assert.match(inc, /\nshop\.greygoose\.baby \{/);
+    assert.match((await pv.addExtra(a, 'shop')).error, /Already one of its/);
+    assert.match(pv.check('@', b, 'example.dev').error, /Taken by a/);
+    assert.match((await pv.set(b, '@', 'example.dev')).error, /Taken by a/);
+    assert.match(pv.removeDomain('example.dev').error, /1 preview uses/);
+    // Moving the main address keeps the extras; making an extra the main one drops it from the extras.
+    await pv.set(a, 'store');
+    assert.deepEqual(pv.view(a).extra.map((x) => x.url), ['https://example.dev']);
+    await pv.set(a, '@', 'example.dev');
+    assert.deepEqual(pv.view(a).extra, []);
+    // Re-adding an old (redirecting) address makes it serve again instead of redirecting.
+    assert.equal((await pv.addExtra(a, 'store', 'greygoose.baby')).ok, true);
+    assert.doesNotMatch(fs.readFileSync(includeFile, 'utf8'), /store\.greygoose\.baby \{[^}]*redir/);
+    // A Caddy rejection rolls the extra back.
+    bad.fail = true;
+    assert.match((await pv.addExtra(a, 'other', 'greygoose.baby')).error, /rolled back/);
+    bad.fail = false;
+    assert.deepEqual(pv.view(a).extra.map((x) => x.slug), ['store']);
+    assert.match((await pv.removeExtra(a, 'nope', 'greygoose.baby')).error, /No such/);
+    assert.equal((await pv.removeExtra(a, 'store', 'greygoose.baby')).ok, true);
+    assert.doesNotMatch(fs.readFileSync(includeFile, 'utf8'), /\nstore\.greygoose\.baby \{\n\tencode gzip\n\treverse_proxy/);
+  } finally { await cleanup(); }
+});

@@ -195,9 +195,9 @@ const saveConvos = () => writeJSON('convos.json', convos);
   for (const c of convos) {
     const name = path.basename(c.cwd);
     if (c.title !== name && !c.renamed) { c.title = name; changed = true; }
-    // Full access by default on this disposable server (Plan mode and Orchestrator Mode are kept).
-    if (!c.fullAccess && ['default', 'acceptEdits', undefined].includes(c.mode)) { c.mode = 'bypassPermissions'; changed = true; }
-    if (!c.fullAccess) { c.fullAccess = true; changed = true; }
+    // Full access on this disposable server (owner, 2026-11-29: "always allow every command in all the chats"); the asking
+    // modes are gone, Plan mode and Orchestrator Mode are kept.
+    if (!['plan', 'bypassPermissions', 'orchestrator'].includes(c.mode)) { c.mode = 'bypassPermissions'; changed = true; }
   }
   if (changed) writeJSON('convos.json', convos);
 })();
@@ -325,12 +325,12 @@ function publicConvo(c) {
 const planning = new Set(); // convo ids with an orchestrator planner turn in progress
 const agentTurns = new Map(); // convo id -> AbortController of a running non-Claude chat turn
 const chatAgent = (c) => (c.agent && c.agent !== 'claude' && isAgent(c.agent) ? c.agent : 'claude');
-const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'orchestrator'];
+const MODES = ['plan', 'bypassPermissions', 'orchestrator'];
 // The chat's reasoning effort as its agent (and model) takes it: null = the agent's default (and for agents without efforts).
 const chatEffort = (c) => clampEffort(chatAgent(c), c.effort || null, c.model || null);
 // A live Claude chat session switches to the chat's current effort from its next turn (null goes back to the model default).
 const applyChatEffort = (c) => runtimes.get(c.id)?.q.applyFlagSettings({ effortLevel: chatEffort(c) }).catch((e) => console.error('[chat] effort not applied', c.id, e?.message || e));
-const sdkMode = (mode) => (mode === 'orchestrator' || !mode ? 'default' : mode);
+const sdkMode = (mode) => (mode === 'plan' ? 'plan' : 'bypassPermissions');
 
 const STOP_WORDS = new Set('a an the and or of for to in on with me my our your i we you it this that please can could would should make build create write add set up setup help need want let using use into from some new small simple quick basic'.split(' '));
 // A typed name keeps every word; a name derived from a message drops filler words and keeps four.
@@ -1389,7 +1389,12 @@ function startRuntime(convo) {
   // What the session starts with; a change to either restarts it at the next message (sendUserMessage).
   const rt = { push: input.push, busy: false, pending: new Map(), q: null, persona: personaOf(convo), mcp: ext.mcpRun('claude'), mcpSet: mcpSet() };
 
+  // No chat asks before acting (owner, 2026-11-29). Full access still sends the calls Claude Code thinks risky (rm -rf,
+  // kill, sudo, files outside the project) here, so they are allowed at once. Only Claude's questions and, in Plan mode,
+  // the plan itself (and anything Claude tries before it's approved) reach the owner.
   const canUseTool = (toolName, toolInput, { signal, suggestions }) =>
+    toolName !== 'AskUserQuestion' && toolName !== 'ExitPlanMode' && convo.mode !== 'plan'
+      ? Promise.resolve({ behavior: 'allow', updatedInput: toolInput }) :
     new Promise((resolve) => {
       const pid = crypto.randomUUID();
       const req = { pid, tool: toolName, input: toolInput, canAlways: !!suggestions?.length };
@@ -1578,7 +1583,7 @@ async function agentChatTurn(convo, text, files = []) {
         return await runAgentCli({
           agent, prompt: resume ? personaSwitch(convo, next) : next, images: m.images, cwd: convo.cwd, resume, model: convo.model || undefined, effort: convo.effort || undefined, signal: ac.signal, env: withOwner(CLAUDE_ENV, 'chat', cid),
           onSpawn: ({ pid, pgid }) => registerPid({ pid, pgid, kind: 'chat', id: cid }),
-          systemAppend: resume ? undefined : chatSystemAppend(convo), autonomous: convo.mode === 'bypassPermissions',
+          systemAppend: resume ? undefined : chatSystemAppend(convo), autonomous: convo.mode !== 'plan',
           onEvent: (e) => {
             if (e.k === 'text') emit(cid, { t: 'text', text: e.text });
             else if (e.k === 'tool') emit(cid, { t: 'tool_use', id: e.id, name: e.name, input: e.input });
@@ -1876,10 +1881,10 @@ function answerPermission(convo, msg) {
     if (decision === 'always' && suggestions?.length) result.updatedPermissions = suggestions;
     p.resolve(result);
     if (p.req.tool === 'ExitPlanMode') {
-      const mode = MODES.includes(msg.nextMode) ? msg.nextMode : 'acceptEdits';
+      const mode = MODES.includes(msg.nextMode) && msg.nextMode !== 'plan' ? msg.nextMode : 'bypassPermissions';
       convo.mode = mode;
       saveConvos();
-      rt.q.setPermissionMode(mode).catch(() => {});
+      rt.q.setPermissionMode(sdkMode(mode)).catch(() => {});
       broadcast(convo.id, { t: 'mode', mode });
     }
   }
@@ -3271,7 +3276,7 @@ wss.on('connection', (ws, req) => {
           const was = convo.mode;
           convo.mode = msg.mode;
           saveConvos();
-          if (msg.mode !== 'orchestrator') runtimes.get(convo.id)?.q.setPermissionMode(msg.mode).catch(() => {});
+          runtimes.get(convo.id)?.q.setPermissionMode(sdkMode(msg.mode)).catch(() => {});
           broadcast(convo.id, { t: 'mode', mode: msg.mode });
           if (msg.mode === 'orchestrator' && was !== 'orchestrator') {
             orch.setConvoMode(convo, 'orchestrator');

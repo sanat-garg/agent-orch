@@ -77,8 +77,8 @@ document.addEventListener('click', async (e) => {
   setTimeout(() => { tip.remove(); node.classList.remove('copied'); }, 1200);
 }, true);
 
-const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions', 'orchestrator'];
-const MODE_NAMES = { default: 'Ask before acting', acceptEdits: 'Auto-accept edits', plan: 'Plan mode', bypassPermissions: 'Full access', orchestrator: 'Orchestrator Mode' };
+const MODES = ['plan', 'bypassPermissions', 'orchestrator']; // no asking modes: every chat has full access (owner, 2026-11-29)
+const MODE_NAMES = { plan: 'Plan mode', bypassPermissions: 'Full access', orchestrator: 'Orchestrator Mode' };
 
 const state = {
   convos: [],
@@ -1932,17 +1932,15 @@ function permCard(req) {
     plan.append(inner);
     card.append(plan);
     const actions = el('div', 'actions');
-    const go = el('button', 'btn primary', 'Approve & auto-accept edits');
-    const goAsk = el('button', 'btn', 'Approve, ask for each edit');
+    const go = el('button', 'btn primary', 'Approve & build');
     const fb = el('input');
     fb.type = 'text';
     fb.placeholder = 'Or tell Claude what to change';
     const keep = el('button', 'btn', 'Keep planning');
-    go.onclick = () => reply({ decision: 'allow', nextMode: 'acceptEdits' });
-    goAsk.onclick = () => reply({ decision: 'allow', nextMode: 'default' });
+    go.onclick = () => reply({ decision: 'allow', nextMode: 'bypassPermissions' });
     keep.onclick = () => reply({ decision: 'deny', message: fb.value.trim() || 'Keep planning. The user wants changes to the plan.' });
     fb.onkeydown = (e) => { if (e.key === 'Enter') keep.click(); };
-    actions.append(go, goAsk, fb, keep);
+    actions.append(go, fb, keep);
     card.append(actions);
     return card;
   }
@@ -3987,7 +3985,7 @@ function onServer(msg) {
       // Tool calls still running from before a reload.
       for (const req of msg.pending) showPerm(req);
       setBusy(msg.busy);
-      setModeUI(msg.mode || 'default');
+      setModeUI(msg.mode || 'bypassPermissions');
       setPick(pickVal(msg));
       renderConnFoot();
       input.value = store.get('cw.draft.' + state.cid) || '';

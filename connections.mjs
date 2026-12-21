@@ -20,13 +20,16 @@ const EXIT_RE = /__AO_EXIT:(\d+)/;
 // logout: argv; logoutWarning: logout then needs {confirm: true}. Status checks stay with
 // their owners (agents.mjs `loggedIn()`; github.mjs `gh.status()`), passed in as each entry's signedIn().
 const BIN = path.join(os.homedir(), '.local/bin');
+// Claude Code 2.1.330 also prints a compact query (z- followed by 43 URL-safe characters).
+// Keep waiting for state on long URLs, which can arrive in pieces across pane captures.
+const CLAUDE_COMPLETE = /[?&]state=[^&\s]+|\/oauth\/authorize\?z-[\w-]{43}$/;
 export const SPECS = {
   // `claude auth login --claudeai` = the Claude subscription (never --console, which bills API usage). It prints an
   // OAuth URL and waits at "Paste code here if prompted >" for the code the callback page shows.
   claude: {
     start: [path.join(BIN, 'claude'), 'auth', 'login', '--claudeai'],
     url: /(https:\/\/claude\.(?:com|ai)\/\S*oauth\/authorize\S+)/,
-    complete: /[?&]state=[^&\s]+/,
+    complete: CLAUDE_COMPLETE,
     needsPastedCode: true,
     successRe: /Login successful/i,
     logout: [path.join(BIN, 'claude'), 'auth', 'logout'],
@@ -38,7 +41,7 @@ export const SPECS = {
   claudeShare: {
     start: [path.join(BIN, 'claude'), 'setup-token'],
     url: /(https:\/\/claude\.(?:com|ai)\/\S*oauth\/authorize\S+)/,
-    complete: /[?&]state=[^&\s]+/,
+    complete: CLAUDE_COMPLETE,
     needsPastedCode: true,
     successRe: /sk-ant-oat01-/,
     capture: /(sk-ant-oat01-[A-Za-z0-9_-]{20,})/,
@@ -88,7 +91,7 @@ function genericPrompt(text) {
 // What the pane shows so far: {url, code, prompts (indices of `answers` visible), exited, exitCode, ok, error}.
 export function parsePane(spec, text) {
   text = String(text || '').replace(/\r/g, '');
-  // spec.complete: what a whole URL has (Claude's `state`); a URL still missing it isn't shown yet (the next poll has it).
+  // Only publish a complete link. The next poll may have the rest.
   let url = grabUrl(spec.url, text);
   if (url && spec.complete && !spec.complete.test(url)) url = null;
   url ||= spec.defaultUrl || null;

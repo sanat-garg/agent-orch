@@ -115,6 +115,21 @@ test('390×844 touch: Connections is a bottom sheet, no focus ring, no sideways 
   });
   assert.equal(lines, 2);
 
+  const signIn = await page.evaluate(() => {
+    const login = { state: 'waiting', needsPastedCode: true };
+    const waiting = connPanel({ id: 'claude', login });
+    login.url = 'https://claude.ai/oauth/authorize?z-' + 'x'.repeat(43);
+    const ready = connPanel({ id: 'claude', login });
+    document.querySelector('#connsList').prepend(ready);
+    const link = ready.querySelector('a'), input = ready.querySelector('input');
+    return { earlyInput: !!waiting.querySelector('input'), href: link.href, height: link.offsetHeight,
+      inputHeight: input.offsetHeight, font: getComputedStyle(input).fontSize };
+  });
+  assert.equal(signIn.earlyInput, false, 'wait for the link before asking for a code');
+  assert.equal(signIn.href, 'https://claude.ai/oauth/authorize?z-' + 'x'.repeat(43));
+  assert.ok(signIn.height >= 44 && signIn.inputHeight >= 44);
+  assert.equal(signIn.font, '16px');
+
   await page.tap('#connsModal [data-close].icon-btn');
   assert.equal(await page.locator('#connsModal').isHidden(), true, 'the close button closes it');
   await ctx.close();

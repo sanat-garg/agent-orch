@@ -10381,11 +10381,13 @@ function connPanel(c) {
     row.append(code, copy);
     box.append(row);
   }
-  if (l.needsPastedCode) {
-    box.append(step('Paste the code the page shows you'));
+  if (l.url && l.needsPastedCode) {
+    box.append(step('Approve access, then paste the code here'));
     const f = el('form', 'cn-paste');
     const inp = el('input');
     inp.placeholder = 'Authorization code';
+    inp.setAttribute('aria-label', 'Authorization code');
+    inp.autocapitalize = 'none';
     inp.autocomplete = 'off';
     inp.spellcheck = false;
     inp.dataset.connInput = ck(c);
@@ -10402,7 +10404,7 @@ function connPanel(c) {
     };
     box.append(f);
     if (CONN.sent[ck(c)]) box.append(el('div', 'cn-step muted', 'Code sent, checking…'));
-  } else box.append(el('div', 'cn-step muted', 'This panel updates by itself once you finish in the other tab.'));
+  } else if (l.url) box.append(el('div', 'cn-step muted', 'This panel updates by itself once you finish in the other tab.'));
   const acts = el('div', 'cn-acts');
   const cancel = el('button', 'link-btn', 'Cancel');
   cancel.type = 'button';

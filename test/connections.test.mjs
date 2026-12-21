@@ -50,6 +50,16 @@ test('claude pane (recorded): subscription OAuth URL, waits for a pasted code; f
   assert.deepEqual([ok.exited, ok.ok], [true, true]);
 });
 
+test('Claude compact sign-in links appear intact without a state parameter', () => {
+  const url = 'https://claude.ai/oauth/authorize?z-' + 'a_b-'.repeat(10) + 'xyz';
+  for (const spec of [SPECS.claude, SPECS.claudeShare]) {
+    assert.equal(parsePane(spec, url.slice(0, -1)).url, null);
+    assert.equal(parsePane(spec, "If the browser didn't open, visit:\n" + url + '\nPaste code here if prompted > ').url, url);
+    assert.equal(parsePane(spec, 'https://claude.ai/oauth/authorize?code=true&client_id=x').url, null);
+    assert.equal(parsePane(spec, url.replace('claude.ai', 'claude.ai.example.org')).url, null);
+  }
+});
+
 test('an empty pane yields nothing yet', () => {
   assert.deepEqual(parsePane(SPECS.codex, ''), { url: null, code: null, prompts: [], exited: false, exitCode: null, ok: false, error: null });
 });

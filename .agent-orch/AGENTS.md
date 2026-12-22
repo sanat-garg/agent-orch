@@ -34,7 +34,7 @@ without a reset although its source reports resets. Limit readings (agents.mjs `
 | Agent | Source | Windows |
 |---|---|---|
 | Claude Code | SDK `usage_EXPERIMENTAL_…()` on an idle query (on refresh only; orchestrated runs report their limits as they go) | `five_hour`, `seven_day`, `seven_day_opus/_sonnet`, model-scoped, with `resets_at` |
-| Codex | newest `~/.codex/sessions/**/rollout-*.jsonl` `token_count.rate_limits` (only as fresh as the last codex run) | `5h`, `weekly`, with `resets_at` |
+| Codex | live: `codex app-server` JSON-RPC `account/rateLimits/read` (agents.mjs `codexLiveLimits`, includes use on other machines/apps); fallback: newest `~/.codex/sessions/**/rollout-*.jsonl` `token_count.rate_limits` (only as fresh as the last local codex run) | `5h`, `weekly`, with `resets_at` |
 
 **Reasoning effort (verified 2026-09-27: Agent SDK 0.3.281, codex-cli 0.157.0).** Only Claude and Codex take an effort;
 an agent adapter without `efforts` keeps its default and `runAgentCli` drops `effort` for it. Each adapter declares its

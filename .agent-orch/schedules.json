@@ -1,0 +1,9 @@
+[
+  {
+    "title": "Update Claude Code and Codex CLIs",
+    "cron": "30 4 * * *",
+    "command": "claude update; sudo -n npm i -g @openai/codex@latest; claude --version; codex --version",
+    "tz": "Asia/Calcutta",
+    "enabled": true
+  }
+]

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGENTS, claudeModels, clearLoginCache, codexModels, discoverModels, modelCatalog, setModelCatalog } from '../agents.mjs';
-import { createModelStore, MODELS_TTL } from '../models.mjs';
+import { createModelStore, MODELS_TTL, binStamp } from '../models.mjs';
 
 const fixture = (f) => fileURLToPath(new URL(`./fixtures/${f}`, import.meta.url));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ao-models-'));
@@ -199,4 +199,38 @@ test('model store: a first discovery that fails stores the empty list with the r
   await store.refresh(['codex']);
   assert.deepEqual(store.get('codex'), { models: [], error: 'not signed in', at: 5 });
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).agents.codex, { models: [], error: 'not signed in', at: 5 });
+});
+
+test('model store: a changed CLI install (stamp) rediscovers that agent at once, else the daily rule holds', async (t) => {
+  const dir = tmp(), file = path.join(dir, 'models.json');
+  t.after(() => { setModelCatalog('claude', { models: [], error: 'loading', at: null }); fs.rmSync(dir, { recursive: true, force: true }); });
+  let n = 0, ver = 'v1';
+  const discover = async () => { n++; return { models: [{ id: `m-${ver}`, label: ver }], error: null, at: Date.now() }; };
+  const mk = () => createModelStore({ file, ids: ['claude'], discover, minGapMs: 0, stamp: () => `/bin/claude-${ver}@1` });
+  const s1 = mk();
+  await s1.start(); s1.stop();
+  assert.equal(n, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).stamps, { claude: '/bin/claude-v1@1' });
+  await s1.refreshStale();
+  assert.equal(n, 1, 'same install, list under a day old: no discovery');
+  ver = 'v2';
+  const s2 = mk();
+  await s2.start(); s2.stop();
+  assert.equal(n, 2, 'a restart after an update rediscovers');
+  assert.deepEqual(modelCatalog('claude').models.map((m) => m.id), ['m-v2']);
+  ver = 'v3';
+  await s2.refreshStale();
+  assert.equal(n, 3, 'the hourly check notices an update while running');
+});
+
+test('binStamp: resolves a bare name on PATH through symlinks; null when missing', () => {
+  const dir = tmp(), real = path.join(dir, 'versions', '2.1.355');
+  fs.mkdirSync(path.dirname(real), { recursive: true });
+  fs.writeFileSync(real, '');
+  fs.symlinkSync(real, path.join(dir, 'claude'));
+  try {
+    assert.match(binStamp('claude', `/nonexistent:${dir}`), new RegExp(`^${real.replace(/[.]/g, '\\.')}@\\d`));
+    assert.equal(binStamp('claude', '/nonexistent'), null);
+    assert.equal(binStamp(path.join(dir, 'nope')), null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

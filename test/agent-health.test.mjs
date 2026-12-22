@@ -46,7 +46,7 @@ test('agent-health: every signed-in stub agent has models and limits or "not exp
   assert.equal(codex.version, '0.157.0');
   assert.equal(codex.signedIn, true);
   assert.equal(codex.models.count, 3);
-  assert.equal(codex.limits.source, 'codex rollout rate_limits');
+  assert.equal(codex.limits.source, 'codex app-server account/rateLimits/read');
   assert.ok(codex.limits.windows.length >= 2 && codex.limits.windows.every((w) => w.resetsAt > 0), JSON.stringify(codex.limits));
   assert.ok(codex.models.at && codex.limits.at);
   assert.equal(r.json.ok, true);

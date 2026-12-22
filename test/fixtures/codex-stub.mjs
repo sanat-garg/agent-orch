@@ -23,6 +23,30 @@ if (process.argv[2] === 'debug' && process.argv[3] === 'models') {
   process.exit(0);
 }
 
+// `app-server`: answers initialize and account/rateLimits/read (recorded shape, codex-cli 0.178.0) only when
+// CODEX_STUB_APPSERVER=ok; otherwise it fails like a CLI that can't reach the account.
+if (process.argv[2] === 'app-server') {
+  if (process.env.CODEX_STUB_APPSERVER !== 'ok') { process.stderr.write('Error: failed to read account rate limits\n'); process.exit(1); }
+  const now = Math.floor(Date.now() / 1000);
+  const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const m = JSON.parse(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+      if (m.method === 'initialize') reply(m.id, { userAgent: 'codex-stub' });
+      if (m.method === 'account/rateLimits/read') reply(m.id, { rateLimits: { limitId: 'codex', planType: 'plus',
+        primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: now + 3600 },
+        secondary: { usedPercent: 54, windowDurationMins: 10080, resetsAt: now + 86400 } } });
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+  await new Promise(() => {}); // the exec script below never runs in this mode
+}
+
 if (process.env.CODEX_STUB_LOG) fs.writeFileSync(process.env.CODEX_STUB_LOG, JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd() }));
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const mode = process.env.CODEX_STUB || 'ok';

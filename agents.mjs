@@ -16,7 +16,7 @@ import { toolResultImages } from './media.mjs';
 import { APPROVAL_TTL_MS, appendAudit, ask, denialText, isBrowserRead, newId, redact, verdict } from './gate.mjs';
 import { CHROME_OPTIONS, CHROME_SERVER, chromeTool, judgeChrome } from './chrome.mjs';
 import { toEpochSec } from './usage.mjs';
-import { runHelper, runHelperSync, helperOut, claudeHelperSpawn, killGroup, singleFlight } from './helpers.mjs';
+import { runHelper, runHelperSync, helperOut, claudeHelperSpawn, spawnHelper, killGroup, singleFlight } from './helpers.mjs';
 import { MCP_SERVER, MCP_START_MS, MCP_START_FAILED, normIdentity } from './browser.mjs';
 import { warmBrowser, holdBrowser, readMcpReady, liveHome } from './browser-live.mjs';
 
@@ -479,6 +479,52 @@ export function codexLatestSnapshot(codexHome = CODEX_HOME(), maxFiles = 40) {
   }
   return null;
 }
+// The account's live plan windows: `codex app-server` (stdio JSON-RPC) answers account/rateLimits/read from the ChatGPT
+// backend, so the reading includes use elsewhere (other machines, the apps) that local rollouts never see. One short-lived
+// helper per call (the usage card's refresh only). Resolves windows (codexWindows shape); rejects on error or timeout.
+export function codexLiveLimits({ bin = 'codex', env = process.env, timeoutMs = 20_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawnHelper(bin, ['app-server'], { cwd: HOME, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let buf = '', err = '', done = false;
+    const finish = (e, v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { child.stdin.end(); } catch {}
+      if (child.pid) killGroup(child.pid);
+      if (e) reject(e); else resolve(v);
+    };
+    const timer = setTimeout(() => finish(new Error('timed out')), timeoutMs);
+    const send = (m) => { try { child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'); } catch {} };
+    child.on('error', (e) => finish(e));
+    child.on('close', (code) => finish(new Error(err.trim().split('\n').pop() || `exit ${code}`)));
+    child.stdin.on('error', () => {});
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        let m;
+        try { m = JSON.parse(line); } catch { continue; }
+        if (m.id === 1) {
+          if (m.error) return finish(new Error(m.error.message || 'app-server initialize failed'));
+          send({ method: 'initialized' });
+          send({ id: 2, method: 'account/rateLimits/read' });
+        } else if (m.id === 2) {
+          if (m.error) return finish(new Error(m.error.message || 'rate limits unavailable'));
+          const rl = m.result?.rateLimitsByLimitId?.codex || m.result?.rateLimits;
+          const win = (w) => w && { used_percent: w.usedPercent, window_minutes: w.windowDurationMins, resets_at: w.resetsAt };
+          finish(null, codexWindows({ primary: win(rl?.primary), secondary: win(rl?.secondary) }));
+        }
+      }
+    });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'agent-orch', version: '1' } } });
+  });
+}
 
 const clip = (t) => (t.length > 6000 ? t.slice(0, 6000) + '\n…' : t);
 
@@ -668,9 +714,19 @@ const CODEX = {
     const out = await helperOut(bin || this.bin, ['debug', 'models'], { env: stripEnv(env, this.envFilter), cwd: HOME, timeoutMs });
     return codexModels(JSON.parse(out));
   },
-  // `codex exec --json` streams no limits; the newest rollout rate_limits snapshot is the only reading (at = when written).
-  limitSource: 'codex rollout rate_limits',
-  async limits({ codexHome } = {}) { const s = codexLatestSnapshot(codexHome); return { windows: s?.windows || [], at: s?.t ?? null }; },
+  // Live from the account (codexLiveLimits); if that fails, the newest local rollout snapshot (at = when it was written,
+  // so a stale reading shows its age). `codex exec --json` itself streams no limits.
+  limitSource: 'codex app-server account/rateLimits/read',
+  async limits({ codexHome, bin, env = process.env, live = codexLiveLimits } = {}) {
+    let liveErr = null;
+    try {
+      const windows = await live({ bin: bin || this.bin, env: stripEnv(env, this.envFilter) });
+      if (windows.length) return { windows, at: Date.now() };
+    } catch (e) { liveErr = e; }
+    const s = codexLatestSnapshot(codexHome);
+    if (!s?.windows && liveErr) throw liveErr;
+    return { windows: s?.windows || [], at: s?.t ?? null };
+  },
   envFilter: /^(OPENAI_(API_KEY|BASE_URL|ORG_ID|ORGANIZATION|PROJECT_ID)|CODEX_(API_KEY|ACCESS_TOKEN|AUTH|HOME)|AZURE_OPENAI_.*)$/,
   events: codexEvents,
   run: runCodex,

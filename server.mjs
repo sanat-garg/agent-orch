@@ -14,7 +14,7 @@ import { createGitHub, parseRepoSpec } from './github.mjs';
 import { createGitHubUsers } from './github-users.mjs';
 import { retireRuntime, chatIdle, whenIdle } from './runtimes.mjs';
 import { AGENTS, isAgent, agentEfforts, clampEffort, runAgentCli, clearLoginCache, isMissingSession, modelCatalog, claudeWindows, fetchLimits, agentVersion, readVersion, windowLabel, setMcpSource } from './agents.mjs';
-import { createModelStore } from './models.mjs';
+import { createModelStore, binStamp } from './models.mjs';
 import { runHelper, claudeHelperSpawn } from './helpers.mjs';
 import { createConnections, SPECS, codexAccount, onPath, tmuxRunnerFor, loginSocketFor } from './connections.mjs';
 import { logWindow, logSince, toolEvents } from './chat-log.mjs';
@@ -1106,6 +1106,7 @@ const ghOf = (dir) => ghUsers.gh(pathOwner(dir)) || gh;
 // ---------- Sign-in connections (agent CLIs + GitHub), driven from the web UI ----------
 // Each agent's models, discovered from its CLI (models.mjs); clients refetch /api/agents on {t:'models'}.
 const modelStore = createModelStore({ file: path.join(DATA, 'models.json'), log: (m) => console.log(`[models] ${m}`),
+  stamp: (id) => binStamp(AGENTS[id]?.bin), // a CLI update rediscovers that agent's models within the hour
   // New lists can change a connection's state too.
   onChange: () => { const list = connList(); for (const ws of allClients) { send(ws, { t: 'models' }); send(ws, { t: 'connections', connections: list }); } } });
 modelStore.start().catch((e) => console.error('[models] discovery failed', e));

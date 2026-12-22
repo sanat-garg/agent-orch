@@ -45,7 +45,7 @@ import { createExtensions } from './extensions.mjs';
 import { agentAccount } from './health.mjs';
 import { createNodeLogins } from './remote-login.mjs';
 import { parseCodexAuth } from './agent-share.mjs';
-import { createModelStore } from './models.mjs';
+import { createModelStore, binStamp } from './models.mjs';
 import { createLimitStore } from './usage.mjs';
 import { cpuPercent, createResources, readSystem, registerPid, withOwner } from './resources.mjs';
 import { helperOut, runHelper } from './helpers.mjs';
@@ -326,7 +326,7 @@ export function createWorker({ home = workerHome(), config = readConfig(home), l
   }
 
   // Model lists (once a day per agent, cached) and plan limits (only on limits.refresh): nothing polls (BRIEF goal 7).
-  const models = createModelStore({ file: path.join(home, 'models.json'), log, onChange: () => sendInventory() });
+  const models = createModelStore({ file: path.join(home, 'models.json'), log, stamp: (id) => binStamp(AGENTS[id]?.bin), onChange: () => sendInventory() });
   const limits = createLimitStore({ file: path.join(home, 'limits.json'), ids, fetch: (id) => fetchLimits(id), log });
   // Remote sign-in: the controller's Connections window drives this machine's CLI logins (remote-login.mjs).
   const logins = createNodeLogins({ send: (t, f) => raw(t, f), log, afterChange: (id) => {

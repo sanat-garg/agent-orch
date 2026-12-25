@@ -8,10 +8,11 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
-import { saveUpload, readUpload, placeUploads, sweepProjectUploads, attachmentNote, claudeImageBlocks, safeName, MAX_UPLOAD_BYTES, INLINE_IMAGE_BYTES, PROJECT_UPLOADS_MAX_AGE_MS } from '../uploads.mjs';
+import { saveUpload, readUpload, placeUploads, sweepProjectUploads, attachmentNote, claudeImageBlocks, safeName, codexImages, MAX_ATTACHMENTS, INLINE_IMAGES, LINK_BYTES, INLINE_IMAGE_BYTES, PROJECT_UPLOADS_MAX_AGE_MS } from '../uploads.mjs';
 import { runAgentCli } from '../agents.mjs';
 import { isolatedPath } from './helpers/isolated-path.mjs';
 
@@ -44,28 +45,47 @@ test('safeName keeps a plain file name and nothing that could leave the folder',
   assert.equal(safeName('x'.repeat(300)).length, 120);
 });
 
-test('saveUpload: images are typed from their bytes and shown from the media store; other files keep their type', () => {
+test('saveUpload: images are typed from their bytes and shown from the media store; other files keep their type', async () => {
   const data = tmp('cw-up-');
   try {
-    const img = saveUpload(data, png(40, 30), { name: 'shot.png', type: 'text/html' });
+    const img = await saveUpload(data, png(40, 30), { name: 'shot.png', type: 'text/html' });
     assert.equal(img.type, 'image/png', 'a claimed type never overrides the bytes');
     assert.deepEqual([img.image.w, img.image.h], [40, 30]);
     assert.ok(fs.existsSync(path.join(data, 'media', img.image.id)));
-    const doc = saveUpload(data, Buffer.from('hello'), { name: 'notes.md', type: 'text/markdown' });
+    const doc = await saveUpload(data, Buffer.from('hello'), { name: 'notes.md', type: 'text/markdown' });
     assert.equal(doc.type, 'text/markdown');
     assert.equal(doc.image, undefined);
     assert.equal(readUpload(data, doc.id).name, 'notes.md');
     assert.equal(readUpload(data, '../../x'), null);
     assert.equal(readUpload(data, 'f'.repeat(24)), null);
-    assert.equal(saveUpload(data, Buffer.alloc(0), { name: 'x' }).status, 400);
-    assert.equal(saveUpload(data, Buffer.alloc(MAX_UPLOAD_BYTES + 1), { name: 'x' }).status, 413);
+    assert.equal((await saveUpload(data, Buffer.alloc(0), { name: 'x' })).status, 400);
   } finally { fs.rmSync(data, { recursive: true, force: true }); }
 });
 
-test('placeUploads copies them into the project, git-ignored; the note and Claude image blocks describe them', () => {
+test('no size cap: a big stream is stored, and its project copy is a link; only a nearly full disk refuses, leaving nothing', async () => {
   const data = tmp('cw-up-'), project = tmp('cw-up-p-');
   try {
-    const img = saveUpload(data, png(), { name: 'mock.png' }), doc = saveUpload(data, Buffer.from('a,b\n1,2\n'), { name: 'data.csv', type: 'text/csv' });
+    const mb = Buffer.alloc(1024 * 1024, 7), count = LINK_BYTES / mb.length + 5;
+    const big = await saveUpload(data, Readable.from((function* () { for (let i = 0; i < count; i++) yield mb; })()), { name: 'big.mov', type: 'video/quicktime', reserve: 0 });
+    assert.equal(big.size, count * mb.length);
+    const [f] = placeUploads(data, [big.id], project);
+    assert.equal(fs.statSync(f.path).ino, fs.statSync(readUpload(data, big.id).file).ino, 'no second copy on disk');
+    const before = fs.readdirSync(path.join(data, 'uploads'));
+    const full = { name: 'x', reserve: Number.MAX_SAFE_INTEGER };
+    for (const r of [await saveUpload(data, mb, { ...full, size: mb.length }), await saveUpload(data, mb, full)]) {
+      assert.equal(r.status, 507);
+      assert.match(r.error, /disk space/);
+    }
+    await assert.rejects(saveUpload(data, Readable.from((async function* () { yield mb; throw new Error('aborted'); })()), { name: 'x', reserve: 0 }), /aborted/);
+    assert.deepEqual(fs.readdirSync(path.join(data, 'uploads')), before);
+    fs.rmSync(project, { recursive: true, force: true });
+  } finally { fs.rmSync(data, { recursive: true, force: true }); }
+});
+
+test('placeUploads copies them into the project, git-ignored; the note and Claude image blocks describe them', async () => {
+  const data = tmp('cw-up-'), project = tmp('cw-up-p-');
+  try {
+    const img = await saveUpload(data, png(), { name: 'mock.png' }), doc = await saveUpload(data, Buffer.from('a,b\n1,2\n'), { name: 'data.csv', type: 'text/csv' });
     const files = placeUploads(data, [doc.id, img.id, img.id, 'nope'], project);
     assert.deepEqual(files.map((f) => f.name), ['data.csv', 'mock.png'], 'in order, once each, unknown ids dropped');
     for (const f of files) {
@@ -85,12 +105,29 @@ test('placeUploads copies them into the project, git-ignored; the note and Claud
   } finally { for (const d of [data, project]) fs.rmSync(d, { recursive: true, force: true }); }
 });
 
-test('placeUploads sweeps project copies older than 30 days, except the ones it is placing', () => {
+test('100 files in one message: all placed and listed; the agent is shown ten pictures and told to open the rest', async () => {
+  const data = tmp('cw-up-'), project = tmp('cw-up-p-');
+  try {
+    assert.equal(MAX_ATTACHMENTS, 100);
+    const ids = [];
+    for (let i = 0; i < 101; i++) ids.push((await saveUpload(data, png(4, i + 1), { name: `p${i}.png` })).id);
+    const files = placeUploads(data, ids, project), note = attachmentNote(files);
+    assert.equal(files.length, 100);
+    assert.ok(files.every((f) => fs.existsSync(f.path) && note.includes(f.path)));
+    assert.match(note, /open the others from their paths/);
+    assert.doesNotMatch(attachmentNote(files.slice(0, 10)), /open the others/);
+    assert.equal(claudeImageBlocks(files).length, INLINE_IMAGES);
+    assert.deepEqual(codexImages(files), files.slice(0, INLINE_IMAGES).map((f) => f.path));
+    assert.equal(claudeImageBlocks(files.slice(0, 10).map((f) => ({ ...f, size: 5 * 1024 * 1024 }))).length, 4, 'at most 20 MB inline');
+  } finally { for (const d of [data, project]) fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('placeUploads sweeps project copies older than 30 days, except the ones it is placing', async () => {
   const data = tmp('cw-up-'), project = tmp('cw-up-p-');
   const dir = path.join(project, '.agent-orch', 'uploads');
   try {
     assert.deepEqual(sweepProjectUploads(project), [], 'no folder yet');
-    const resent = saveUpload(data, Buffer.from('old but sent again'), { name: 'resent.txt' });
+    const resent = await saveUpload(data, Buffer.from('old but sent again'), { name: 'resent.txt' });
     placeUploads(data, [resent.id], project);
     const oldCopy = path.join(dir, 'deadbeef-stale.txt'), fresh = path.join(dir, 'cafef00d-fresh.txt'), sub = path.join(dir, 'olddir');
     fs.writeFileSync(oldCopy, 'stale'); fs.writeFileSync(fresh, 'fresh'); fs.mkdirSync(sub);
@@ -181,6 +218,11 @@ test('POST /api/uploads stores a file; GET serves images inline and everything e
   assert.match(r.headers.get('content-disposition'), /^attachment; filename\*=UTF-8''x\.html$/);
   assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
   await r.arrayBuffer();
+  const big = Buffer.alloc(40 * 1024 * 1024, 'big file '); // over the old 25 MB cap, there and back
+  const bigUp = await (await upload(big, 'big.zip', 'application/zip')).json();
+  assert.equal(bigUp.size, big.length);
+  r = await fetch(`${base}/api/uploads/${bigUp.id}`, { headers: { cookie } });
+  assert.ok(big.equals(Buffer.from(await r.arrayBuffer())));
   const anon = await fetch(`${base}/api/uploads/${img.id}`);
   assert.equal(anon.status, 401); await anon.arrayBuffer();
   const missing = await fetch(`${base}/api/uploads/${'0'.repeat(24)}`, { headers: { cookie } });
@@ -307,6 +349,69 @@ test('composer: the paperclip, paste and drop add several attachments; each uplo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a file over 25 MB counts up while it uploads; removing it stops the upload and leaves nothing on the server', { skip: noBrowser, timeout: 60000 }, async () => {
+  const p = await page();
+  try {
+    const cdp = await p.context().newCDPSession(p);
+    await cdp.send('Network.enable');
+    const speed = (up) => cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: up });
+    await speed(8 * 1024 * 1024);
+    const dirs = () => fs.readdirSync(path.join(dataDir, 'uploads')).length, before = dirs();
+    const add = () => p.evaluate(() => addAttachments([new File([new Uint8Array(30 * 1024 * 1024)], 'clip.mov', { type: 'video/quicktime' })]));
+    await add();
+    await p.waitForFunction(() => /^[1-9]\d?% of 30 MB$/.test(document.querySelector('#attTray .att-size')?.textContent));
+    await p.click('#attTray .att-x');
+    for (let i = 0; i < 50 && dirs() !== before; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(dirs(), before, 'the half-sent file is gone');
+    assert.equal(await p.locator('.toast-error').count(), 0, 'cancelling is not an error');
+    await speed(-1);
+    await add();
+    await p.waitForFunction(() => document.querySelector('#attTray .att-item.ready .att-size')?.textContent === '30 MB', null, { timeout: 20000 });
+    assert.deepEqual(p.errors, []);
+  } finally { await p.context().close(); }
+});
+
+for (const [label, vp, extra] of [['desktop', { width: 1280, height: 860 }, {}], ['phone', { width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 }]]) {
+  test(`${label}: 100 files at once upload four at a time, stay compact, and go in one message`, { skip: noBrowser, timeout: 90000 }, async () => {
+    const p = await page(vp, extra);
+    try {
+      let open = 0, most = 0;
+      const isUp = (r) => r.method() === 'POST' && r.url().endsWith('/api/uploads');
+      p.on('request', (r) => { if (isUp(r)) most = Math.max(most, ++open); });
+      for (const ev of ['requestfinished', 'requestfailed']) p.on(ev, (r) => { if (isUp(r)) open--; });
+      const add = (n) => p.evaluate(([n, b64]) => {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        addAttachments(Array.from({ length: n }, (_, i) => (i % 2 ? new File([`row ${i}`], `sheet-${i}.csv`, { type: 'text/csv' }) : new File([bytes], `photo-${i}.png`, { type: 'image/png' }))));
+      }, [n, png(80, 60).toString('base64')]);
+      await add(101);
+      assert.match(await p.locator('.toast-error').textContent(), /Up to 100 attachments per message; 1 left out/);
+      await p.waitForFunction(() => document.querySelectorAll('#attTray .att-item.ready').length === 100, null, { timeout: 40000 });
+      assert.ok(most <= 5, `${most} at once`); // 'finished' is reported a moment after the next one starts
+      assert.match(await p.locator('.att-sum').textContent(), /^100 files/);
+      assert.ok((await p.locator('#attTray').boundingBox()).height <= 204);
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      if (process.env.ATT_SHOTS) await p.screenshot({ path: path.join(process.env.ATT_SHOTS, `attachments-100-${label}.png`) });
+      await p.click('.att-sum button');
+      assert.equal(await p.locator('#attTray').isHidden(), true);
+      await add(100);
+      await p.waitForFunction(() => document.querySelectorAll('#attTray .att-item.ready').length === 100, null, { timeout: 40000 });
+      await p.fill('#input', `A hundred from ${label}`);
+      await p.click('#send');
+      const bubble = p.locator('#messages .msg.user', { hasText: `A hundred from ${label}` });
+      await bubble.waitFor();
+      assert.equal(await bubble.locator('.shot:visible, .att-file:visible').count(), 12);
+      if (process.env.ATT_SHOTS) await p.screenshot({ path: path.join(process.env.ATT_SHOTS, `attachments-100-sent-${label}.png`) });
+      await bubble.locator('.att-all').click();
+      assert.equal(await bubble.locator('.shot:visible, .att-file:visible').count(), 100);
+      await p.waitForFunction(() => document.querySelector('#send:not(.stop)'));
+      const argv = JSON.parse(fs.readFileSync(path.join(home, 'codex-argv.json'), 'utf8')).argv;
+      assert.equal(argv.filter((a) => a === '-i').length, 10);
+      assert.match(argv.at(-1), /attached 100 files/);
+      assert.deepEqual(p.errors, []);
+    } finally { await p.context().close(); }
+  });
+}
 
 test('390px: the tray and the + (the phone\'s attach button) fit; no sideways scroll', { skip: noBrowser, timeout: 60000 }, async () => {
   const p = await page({ width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });

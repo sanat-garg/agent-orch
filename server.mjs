@@ -7,6 +7,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
 import net from 'node:net';
+import { pipeline } from 'node:stream/promises';
 import { WebSocketServer } from 'ws';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { createOrchestrator, parseJsonl, SHOT_HINT, rigorLevelsView } from './orchestrator.mjs';
@@ -34,7 +35,7 @@ import { createRemoteLogins } from './remote-login.mjs';
 import { createExtensions } from './extensions.mjs';
 import { createPush, checkSub } from './push.mjs';
 import { createAgentShare, wireAgentShare, shareTargets } from './agent-share.mjs';
-import { saveUpload, readUpload, placeUploads, attachmentView, attachmentNote, claudeImageBlocks, MAX_UPLOAD_BYTES, MAX_ATTACHMENTS } from './uploads.mjs';
+import { saveUpload, readUpload, placeUploads, attachmentView, attachmentNote, claudeImageBlocks, codexImages, MAX_ATTACHMENTS } from './uploads.mjs';
 import { headRefusal } from './role.mjs';
 import { createBrowserViews, LOCAL as BV_LOCAL } from './browser-view.mjs';
 import { ensurePlaywrightMcp } from './browser.mjs';
@@ -1359,7 +1360,7 @@ function takeWaiting(cid) {
   if (!go.length) return null;
   dropQueued(cid, go);
   for (const x of go) emit(cid, userEvent(x.text, x.files));
-  return { text: go.map((x) => x.text + attachmentNote(x.files)).join('\n\n'), images: go.flatMap((x) => x.files.filter((f) => f.image).map((f) => f.path)) };
+  return { text: go.map((x) => x.text + attachmentNote(x.files)).join('\n\n'), images: codexImages(go.flatMap((x) => x.files)) };
 }
 // Messages nothing is going to pick up any more (an ended session, a restart) go out in order, before a newer one.
 function sendHeld(convo) {
@@ -1684,7 +1685,7 @@ function authHint(code) {
 async function agentChatTurn(convo, text, files = []) {
   if (agentTurns.has(convo.id)) return enqueue(convo, text, files);
   emit(convo.id, userEvent(text, files));
-  const msg = { text: takeMergedRecap(convo) + text + attachmentNote(files), images: files.filter((f) => f.image).map((f) => f.path) };
+  const msg = { text: takeMergedRecap(convo) + text + attachmentNote(files), images: codexImages(files) };
   const cid = convo.id;
   broadcast(cid, { t: 'busy', busy: true });
   for (let m = msg; m;) {
@@ -2728,26 +2729,29 @@ async function handleRequest(req, res) {
       res.end(buf);
     });
   }
-  // Composer attachments (uploads.mjs): POST the raw bytes (X-File-Name: the URI-encoded name) → {id, name, size, type,
+  // Composer attachments (uploads.mjs): POST the raw bytes, any size (X-File-Name: the URI-encoded name) → {id, name, size, type,
   // image?}; the message then names them by id. GET serves one back: images inline, anything else as a download.
   if (p === '/api/uploads' && req.method === 'POST') {
-    const buf = await readRaw(req, MAX_UPLOAD_BYTES); // a 413 goes out through the handler's HttpError path
     let name = 'file';
     try { name = decodeURIComponent(String(req.headers['x-file-name'] || 'file')); } catch {}
-    const r = saveUpload(DATA, buf, { name, type: req.headers['content-type'] });
-    return json(res, r.error ? r.status : 200, r.error ? { error: r.error } : attachmentView(r));
+    let r;
+    try { r = await saveUpload(DATA, req, { name, type: req.headers['content-type'], size: req.headers['content-length'] }); }
+    catch (e) { if (req.destroyed && !req.complete) return res.destroy(); throw e; } // removed from the tray mid-upload
+    if (!r.error) return json(res, 200, attachmentView(r));
+    if (!req.complete) { res.setHeader('Connection', 'close'); req.resume(); }
+    return json(res, r.status, { error: r.error });
   }
   const up = p.match(/^\/api\/uploads\/([a-f0-9]{24})$/);
   if (up && req.method === 'GET') {
     const u = readUpload(DATA, up[1]);
     if (!u) return json(res, 404, { error: 'Not found' });
-    return fs.readFile(u.file, (err, buf) => {
+    return fs.stat(u.file, (err, st) => {
       if (err) return json(res, 404, { error: 'Not found' });
       // Only sniffed images render in the page; everything else downloads and is never interpreted by the browser.
-      res.writeHead(200, { 'Content-Type': u.image ? u.type : 'application/octet-stream', 'Content-Length': buf.length,
+      res.writeHead(200, { 'Content-Type': u.image ? u.type : 'application/octet-stream', 'Content-Length': st.size,
         'Content-Disposition': `${u.image ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(u.name)}`,
         'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=31536000, immutable', 'Content-Security-Policy': "default-src 'none'; sandbox" });
-      res.end(buf);
+      pipeline(fs.createReadStream(u.file), res).catch(() => {}); // streamed: any size
     });
   }
   if (p === '/api/settings/sound' && req.method === 'POST') {
@@ -3268,7 +3272,7 @@ async function handleRequest(req, res) {
 
   res.writeHead(404); res.end('Not found');
 }
-// Files uploads (POST /api/files/upload, up to 2 GB) outlast node's 5-minute whole-request limit; headersTimeout still applies.
+// Uploads (POST /api/files/upload, /api/uploads) outlast node's 5-minute whole-request limit; headersTimeout still applies.
 server.requestTimeout = 0;
 
 // ---------- WebSocket ----------

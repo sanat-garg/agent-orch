@@ -2049,7 +2049,8 @@ pre.copy-cmd:hover::after { opacity: .7; }
    a spinner while uploading), the drop veil over the chat, and a sent message's attachments inside its bubble. */
 .att-btn { padding: 0 8px; }
 .att-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.att-tray { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 12px 0; }
+.att-tray { display: flex; flex-wrap: wrap; gap: 8px; max-height: 204px; padding: 12px 12px 0; overflow-y: auto; overscroll-behavior: contain; }
+.att-sum { flex: none; display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 8px 0 4px; font-variant-numeric: tabular-nums; }
 .att-item { position: relative; flex: none; display: flex; align-items: center; gap: 8px; height: 56px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); }
 .att-item.img { width: 56px; overflow: hidden; }
 .att-item.img img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -2066,7 +2067,8 @@ pre.copy-cmd:hover::after { opacity: .7; }
 .att-x:hover { background: var(--text); }
 .att-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .att-spin { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
-.att-item.file .att-spin { left: auto; right: 34px; }
+.att-item.file .att-spin { left: 26px; } /* in place of the file icon, clear of the progress text */
+.att-item.uploading .att-ico svg { visibility: hidden; }
 .att-bad { position: absolute; left: 4px; bottom: 4px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--danger); color: #fff; font-size: 12px; font-weight: 700; }
 .drop-zone { position: absolute; inset: 8px; z-index: 30; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 16px;
   background: color-mix(in srgb, var(--bg) 88%, transparent); color: var(--text); font-size: 16px; font-weight: 600; pointer-events: none; }
@@ -2076,10 +2078,11 @@ pre.copy-cmd:hover::after { opacity: .7; }
 .msg.user .msg-atts .shot img { object-position: center; }
 .att-file { display: flex; align-items: center; gap: 8px; max-width: 240px; padding: 6px 10px 6px 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: inherit; text-decoration: none; }
 .att-file:hover { border-color: var(--accent); }
+.att-all { flex: none; }
 @media (max-width: 800px) { .msg.user .msg-atts .shot { width: 116px; } .msg.user .msg-atts .shot button { height: 80px; aspect-ratio: auto; } }
 /* Phones: one row of attachments that scrolls sideways, so the box keeps its height for typing. */
 @media (max-width: 600px) {
-  .att-tray { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding-bottom: 2px; }
+  .att-tray { flex-wrap: nowrap; max-height: none; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; padding-bottom: 2px; }
   .att-tray::-webkit-scrollbar { display: none; }
   .att-item.file { max-width: 180px; }
 }

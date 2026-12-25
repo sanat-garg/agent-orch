@@ -2171,71 +2171,123 @@ function updateSendButton() {
 // Each file uploads as soon as it is added (POST /api/uploads) and waits in the tray above the box; the message then
 // names them by id. The server copies them into the project and tells the agent where they are (Claude and Codex also
 // see images directly), so they work the same in a chat and in Orchestrator Mode.
-const ATT = { list: [], seq: 0, max: 10, maxBytes: 25 * 1024 * 1024 };
+const ATT = { list: [], seq: 0, max: 100, waiting: [], running: 0, failed: [] }; // waiting: [[a, file]], four upload at a time
 function addAttachments(files) {
   let skipped = 0;
   for (const f of files) {
     if (ATT.list.length >= ATT.max) { skipped++; continue; }
     if (!f.size) { toast(`${f.name || 'That file'} is empty`, { kind: 'error' }); continue; }
-    if (f.size > ATT.maxBytes) { toast(`${f.name} is too large (max 25 MB)`, { kind: 'error' }); continue; }
     // A pasted screenshot arrives as "image.png": give it a name that says what it is.
     const name = f.name && f.name !== 'image.png' ? f.name : `pasted-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
     const a = { key: ++ATT.seq, name, size: f.size, type: f.type, status: 'uploading', preview: /^image\/(png|jpe?g|gif|webp)$/.test(f.type) ? URL.createObjectURL(f) : null };
     ATT.list.push(a);
-    uploadAttachment(a, f);
+    ATT.waiting.push([a, f]);
   }
+  pumpAttachments();
   if (skipped) toast(`Up to ${ATT.max} attachments per message; ${skipped} left out`, { kind: 'error' });
   renderAttTray();
   updateSendButton();
 }
+function pumpAttachments() {
+  while (ATT.running < 4 && ATT.waiting.length) {
+    const [a, f] = ATT.waiting.shift();
+    if (!ATT.list.includes(a)) continue; // removed while it waited
+    ATT.running++;
+    uploadAttachment(a, f).finally(() => { ATT.running--; pumpAttachments(); });
+  }
+  if (ATT.running || !ATT.failed.length) return;
+  const bad = ATT.failed.splice(0); // one notice per batch
+  toast(bad.length === 1 ? `Couldn't upload ${bad[0].name}: ${bad[0].error}` : `Couldn't upload ${bad.length} files: ${bad[0].error}`, { kind: 'error' });
+}
 async function uploadAttachment(a, f) {
   try {
-    const r = await fetch('/api/uploads', { method: 'POST', body: f,
-      headers: { 'Content-Type': f.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(a.name) } });
-    if (r.status === 401) { location.href = '/login'; return; }
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.error || `Upload failed (${r.status})`);
+    const { status, d } = await new Promise((resolve, reject) => { // XHR, not fetch: it reports progress
+      const x = a.xhr = new XMLHttpRequest();
+      x.open('POST', '/api/uploads');
+      x.setRequestHeader('Content-Type', f.type || 'application/octet-stream');
+      x.setRequestHeader('X-File-Name', encodeURIComponent(a.name));
+      x.upload.onprogress = (e) => {
+        a.loaded = e.loaded;
+        if (a.sizeEl?.isConnected) a.sizeEl.textContent = attSizeText(a);
+      };
+      x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch {} resolve({ status: x.status, d: j }); };
+      x.onerror = () => reject(new Error('The connection dropped'));
+      x.onabort = () => reject(new Error('Cancelled'));
+      x.send(f);
+    });
+    if (status === 401) { location.href = '/login'; return; }
+    if (status !== 200) throw new Error(d.error || `Upload failed (${status})`);
     Object.assign(a, { status: 'ready', id: d.id, image: d.image || null });
-  } catch (e) { Object.assign(a, { status: 'error', error: e.message }); }
+  } catch (e) {
+    Object.assign(a, { status: 'error', error: e.message });
+    if (ATT.list.includes(a)) ATT.failed.push(a);
+  }
+  a.xhr = null;
   if (ATT.list.includes(a)) { renderAttTray(); updateSendButton(); }
 }
+// Files that take a while (over 5 MB) count up as they go.
+const attSizeText = (a) => (a.status === 'error' ? 'Upload failed' : a.status === 'uploading' && a.loaded && a.size > 5 * 1024 * 1024
+  ? `${Math.min(99, Math.floor((a.loaded / a.size) * 100))}% of ${fmtBytes(a.size)}` : fmtBytes(a.size));
 function removeAttachment(a) {
   ATT.list = ATT.list.filter((x) => x !== a);
+  a.xhr?.abort();
   if (a.preview) URL.revokeObjectURL(a.preview);
   renderAttTray();
   updateSendButton();
 }
 function clearAttachments() {
-  for (const a of ATT.list) if (a.preview) URL.revokeObjectURL(a.preview);
+  const all = ATT.list;
   ATT.list = [];
+  for (const a of all) { a.xhr?.abort(); if (a.preview) URL.revokeObjectURL(a.preview); }
   renderAttTray();
   updateSendButton();
 }
 const FILE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+const ATT_X = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>';
+function attX(label, run) {
+  const x = el('button', 'att-x');
+  x.type = 'button';
+  x.setAttribute('aria-label', label);
+  x.innerHTML = ATT_X;
+  x.onclick = () => { run(); input.focus(); };
+  return x;
+}
+function attNode(a) {
+  if (a.node && a.shown === a.status) return a.node; // kept as is: 100 thumbnails aren't decoded again for each one that lands
+  a.shown = a.status;
+  const item = a.node = el('div', `att-item ${a.preview ? 'img' : 'file'} ${a.status}`);
+  item.setAttribute('role', 'listitem');
+  item.title = a.status === 'error' ? `${a.name}: ${a.error}` : `${a.name} · ${fmtBytes(a.size)}`;
+  if (a.preview) { const im = el('img'); im.loading = 'lazy'; im.decoding = 'async'; im.src = a.preview; im.alt = a.name; item.append(im); }
+  else {
+    const ico = el('span', 'att-ico'); ico.innerHTML = FILE_ICON;
+    const txt = el('span', 'att-text');
+    txt.append(el('span', 'att-name', a.name), a.sizeEl = el('span', 'att-size', attSizeText(a)));
+    item.append(ico, txt);
+  }
+  if (a.status === 'uploading') item.append(el('span', 'att-spin'));
+  if (a.status === 'error' && a.preview) item.append(el('span', 'att-bad', '!'));
+  item.append(attX(`Remove ${a.name}`, () => removeAttachment(a)));
+  return item;
+}
+// Past ten, the row starts with a count (and one Remove all), since most of the files are scrolled out of sight.
+function attSummary() {
+  const n = ATT.list.length, up = ATT.list.filter((a) => a.status === 'uploading').length, bad = ATT.list.filter((a) => a.status === 'error').length;
+  const item = el('div', 'att-sum'), txt = el('span', 'att-text');
+  item.setAttribute('role', 'listitem');
+  txt.append(el('span', 'att-name', `${n} files`),
+    el('span', 'att-size', up ? `${n - up} uploaded` : bad ? `${bad} failed` : fmtBytes(ATT.list.reduce((t, a) => t + (a.size || 0), 0))));
+  const x = el('button', 'btn small', 'Remove all');
+  x.type = 'button';
+  x.onclick = () => { clearAttachments(); input.focus(); };
+  item.append(txt, x);
+  return item;
+}
 function renderAttTray() {
-  const tray = $('attTray');
+  const tray = $('attTray'), top = tray.scrollTop, left = tray.scrollLeft;
   tray.hidden = !ATT.list.length;
-  tray.replaceChildren(...ATT.list.map((a) => {
-    const item = el('div', `att-item ${a.preview ? 'img' : 'file'} ${a.status}`);
-    item.setAttribute('role', 'listitem');
-    item.title = a.status === 'error' ? `${a.name}: ${a.error}` : `${a.name} · ${fmtBytes(a.size)}`;
-    if (a.preview) { const im = el('img'); im.src = a.preview; im.alt = a.name; item.append(im); }
-    else {
-      const ico = el('span', 'att-ico'); ico.innerHTML = FILE_ICON;
-      const txt = el('span', 'att-text');
-      txt.append(el('span', 'att-name', a.name), el('span', 'att-size', a.status === 'error' ? 'Upload failed' : fmtBytes(a.size)));
-      item.append(ico, txt);
-    }
-    if (a.status === 'uploading') item.append(el('span', 'att-spin'));
-    if (a.status === 'error' && a.preview) item.append(el('span', 'att-bad', '!'));
-    const x = el('button', 'att-x');
-    x.type = 'button';
-    x.setAttribute('aria-label', `Remove ${a.name}`);
-    x.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>';
-    x.onclick = () => { removeAttachment(a); input.focus(); };
-    item.append(x);
-    return item;
-  }));
+  tray.replaceChildren(...(ATT.list.length > 10 ? [attSummary()] : []), ...ATT.list.map(attNode));
+  tray.scrollTop = top; tray.scrollLeft = left;
 }
 $('attBtn').addEventListener('click', () => $('attInput').click());
 for (const f of [$('attInput'), $('attImgInput')]) f.addEventListener('change', (e) => { addAttachments([...e.target.files]); e.target.value = ''; input.focus(); });
@@ -2278,6 +2330,14 @@ function attachmentList(list) {
     txt.append(el('span', 'att-name', a.name), el('span', 'att-size', fmtBytes(a.size || 0)));
     link.append(ico, txt);
     wrap.append(link);
+  }
+  const rest = [...wrap.querySelectorAll('.shot, .att-file')].slice(12);
+  if (rest.length > 1) { // a big batch doesn't push the conversation off the screen
+    for (const n of rest) n.hidden = true;
+    const all = el('button', 'btn small att-all', `Show all ${list.length} attachments`);
+    all.type = 'button';
+    all.onclick = () => { for (const n of rest) n.hidden = false; all.remove(); };
+    wrap.append(all);
   }
   return wrap;
 }

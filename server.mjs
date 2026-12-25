@@ -1330,17 +1330,133 @@ if (!NO_ORCH) setInterval(async () => {
 gh.refresh().then((s) => console.log(`[github] ${s.linked ? `linked as ${s.login}` : 'not linked'}`))
   .catch((e) => console.error('[github] refresh failed', e));
 
-// Messages sent while the planner is still replying wait and go together as the next turn,
-// so two turns never run on the same planner session at once.
-const planQueue = new Map(); // convo id -> [text]
+// ---------- messages sent while a reply is running (like Claude Code's own queue) ----------
+// They wait in chatQueue, shown above the composer ({t:'queued', items}) with Send now, Edit and Remove, and enter the
+// chat's log only when the agent gets them. A Claude chat hands them to the CLI at once (`claude: true`, uuid, priority
+// 'next'): it reads them after the running step and says so by replaying the uuid (claudeTook); until then they can be
+// withdrawn. The planner and Codex can't take a message mid-turn, so theirs go together as the next turn (takeWaiting).
+// Send now interrupts the reply and sends that message first. Stop hands every waiting message back to the composer.
+// Saved in <DATA>/chat-queue.json: what a restart or a dead session leaves is shown as not sent, and goes with the next
+// message or its Send now.
+const chatQueue = new Map(Object.entries(readJSON('chat-queue.json', {}))); // convo id -> [{id, text, files, claude?, uuid?, now?}]
+const QUEUE_GRACE_MS = 5000;
+const queueOf = (cid) => chatQueue.get(cid) || [];
+const queueView = (cid) => queueOf(cid).map(({ id, text, files, now }) => ({ id, text, ...(files.length && { attachments: files.map(attachmentView) }), ...(now && { now }) }));
+function setQueue(cid, items) {
+  if (items.length) chatQueue.set(cid, items); else chatQueue.delete(cid);
+  writeJSON('chat-queue.json', Object.fromEntries([...chatQueue].map(([k, v]) => [k, v.map(({ id, text, files }) => ({ id, text, files }))])));
+  broadcast(cid, { t: 'queued', items: queueView(cid) });
+}
+const dropQueued = (cid, items) => { if (items.length) setQueue(cid, queueOf(cid).filter((x) => !items.includes(x))); };
+function enqueue(convo, text, files, extra) {
+  const it = { id: crypto.randomUUID(), text, files, ...extra };
+  setQueue(convo.id, [...queueOf(convo.id), it]);
+  return it;
+}
+// The next planner or Codex turn: the message being sent now, else everything waiting, logged as they go. null: none.
+function takeWaiting(cid) {
+  const all = queueOf(cid).filter((x) => !x.claude), now = all.filter((x) => x.now), go = now.length ? now : all;
+  if (!go.length) return null;
+  dropQueued(cid, go);
+  for (const x of go) emit(cid, userEvent(x.text, x.files));
+  return { text: go.map((x) => x.text + attachmentNote(x.files)).join('\n\n'), images: go.flatMap((x) => x.files.filter((f) => f.image).map((f) => f.path)) };
+}
+// Messages nothing is going to pick up any more (an ended session, a restart) go out in order, before a newer one.
+function sendHeld(convo) {
+  const held = queueOf(convo.id);
+  dropQueued(convo.id, held);
+  for (const x of held) sendUserMessage(convo, x.text, x.files).catch((e) => emit(convo.id, { t: 'error', text: String(e?.message || e) }));
+}
+// Takes messages back from the agent. → those really taken back; one Claude has already read stays and lands in the log.
+async function withdraw(convo, items) {
+  const rt = runtimes.get(convo.id);
+  const got = await Promise.all(items.map(async (it) => {
+    const { uuid } = it;
+    if (uuid && rt && !(await rt.q.cancelAsyncMessage(uuid).catch(() => false))) return null;
+    if (uuid && it.uuid === uuid) it.uuid = null;
+    return queueOf(convo.id).includes(it) ? it : null;
+  }));
+  return got.filter(Boolean);
+}
+// Edit or Remove: → the message, or null when the agent already has it.
+async function unqueue(convo, id) {
+  const it = queueOf(convo.id).find((x) => x.id === id);
+  if (!it || !(await withdraw(convo, [it])).length) return null;
+  dropQueued(convo.id, [it]);
+  settleBusy(convo);
+  return it;
+}
+async function sendQueuedNow(convo, id) {
+  const cid = convo.id, it = queueOf(cid).find((x) => x.id === id);
+  if (!it || it.now) return;
+  if (!chatBusy(convo)) { // left over: nothing to interrupt
+    const capped = capRefusal(convo);
+    if (capped) return emit(cid, { t: 'error', text: capped });
+    dropQueued(cid, [it]);
+    return sendUserMessage(convo, it.text, it.files);
+  }
+  if (it.claude && !(await withdraw(convo, [it])).length) return; // Claude is reading it this moment
+  it.now = true;
+  setQueue(cid, [it, ...queueOf(cid).filter((x) => x !== it)]);
+  if (!it.claude) { if (planning.has(cid)) orch.abortPlan(cid); else agentTurns.get(cid)?.abort(); return; }
+  const rt = runtimes.get(cid);
+  if (!rt) return;
+  // The others come back too, so this one is first; then all go in again behind the interrupt.
+  const others = withdraw(convo, queueOf(cid).filter((x) => x.claude && x !== it)), stopped = interruptClaude(convo, rt);
+  const again = [it, ...await others];
+  await stopped;
+  if (runtimes.get(cid) !== rt) return;
+  for (const x of again) if (queueOf(cid).includes(x)) giveClaude(rt, x);
+}
+// Stop: everything waiting goes back to the composer of the browser that asked, never lost and never sent behind it.
+async function stopReply(convo, ws) {
+  const cid = convo.id, rt = runtimes.get(cid), waiting = queueOf(cid);
+  const free = waiting.filter((x) => !x.uuid), given = withdraw(convo, waiting.filter((x) => x.uuid));
+  dropQueued(cid, free);
+  if (planning.has(cid)) orch.abortPlan(cid);
+  else if (agentTurns.has(cid)) agentTurns.get(cid).abort();
+  else if (rt) { interruptClaude(convo, rt); emit(cid, { t: 'notice', text: 'Interrupted' }); }
+  const back = await given;
+  dropQueued(cid, back);
+  settleBusy(convo);
+  const items = waiting.filter((x) => free.includes(x) || back.includes(x));
+  if (items.length) send(ws, { t: 'unqueued', cid, items: items.map(({ text, files }) => ({ text, attachments: files.map(attachmentView) })) });
+}
+function interruptClaude(convo, rt) {
+  for (const [pid, p] of rt.pending) {
+    p.resolve({ behavior: 'deny', message: 'Interrupted by user', interrupt: true });
+    broadcast(convo.id, { t: 'perm_done', pid, decision: 'cancelled' });
+  }
+  rt.pending.clear();
+  rt.stopped = !rt.idle;
+  return rt.q.interrupt().catch(() => {});
+}
+function giveClaude(rt, it) {
+  it.uuid = crypto.randomUUID();
+  rt.push(claudeMessage(it.text + attachmentNote(it.files), it.files, { uuid: it.uuid, priority: it.now ? 'now' : 'next' }));
+}
+function claudeTook(convo, rt, uuid) {
+  const it = uuid && queueOf(convo.id).find((x) => x.uuid === uuid);
+  if (!it) return;
+  rt.idle = false;
+  rt.lastUserText = it.text;
+  emit(convo.id, userEvent(it.text, it.files));
+  dropQueued(convo.id, [it]);
+}
+// A Claude chat is done once its turn has ended and nothing it was given is still waiting (that starts the next turn).
+function settleBusy(convo) {
+  const rt = runtimes.get(convo.id);
+  if (!rt?.busy || !rt.idle || queueOf(convo.id).some((x) => x.claude)) return;
+  rt.busy = false;
+  broadcast(convo.id, { t: 'busy', busy: false });
+  broadcastConvos();
+}
+
+// One planner turn at a time per chat, so two never run on the same planner session at once.
 async function orchestratorTurn(convo, text, files = []) {
+  if (planning.has(convo.id)) return enqueue(convo, text, files);
   emit(convo.id, userEvent(text, files));
   text = takeMergedRecap(convo) + text + attachmentNote(files); // the planner (and the tasks it writes) use the files by path
-  if (planning.has(convo.id)) {
-    if (!planQueue.has(convo.id)) planQueue.set(convo.id, []);
-    planQueue.get(convo.id).push(text);
-    return;
-  }
   planning.add(convo.id);
   broadcast(convo.id, { t: 'busy', busy: true });
   broadcastConvos();
@@ -1348,8 +1464,7 @@ async function orchestratorTurn(convo, text, files = []) {
     for (let next = text; next;) {
       await orch.planTurn(convo, next);
       if (!findConvo(convo.id)) break; // deleted mid-plan: don't re-plan (and reactivate) its project
-      const waiting = planQueue.get(convo.id);
-      next = waiting?.length ? waiting.splice(0).join('\n\n') : null;
+      next = takeWaiting(convo.id)?.text;
     }
   } catch (e) {
     emit(convo.id, { t: 'error', text: `Orchestrator error: ${e?.message || e}` });
@@ -1388,7 +1503,7 @@ const clip = (s, n = 30000) => (s.length > n ? s.slice(0, n) + `\n… (${s.lengt
 function startRuntime(convo) {
   const input = inputQueue();
   // What the session starts with; a change to either restarts it at the next message (sendUserMessage).
-  const rt = { push: input.push, busy: false, pending: new Map(), q: null, persona: personaOf(convo), mcp: ext.mcpRun('claude'), mcpSet: mcpSet() };
+  const rt = { push: input.push, busy: false, idle: true, pending: new Map(), q: null, persona: personaOf(convo), mcp: ext.mcpRun('claude'), mcpSet: mcpSet() };
 
   // No chat asks before acting (owner, 2026-11-29). Full access still sends the calls Claude Code thinks risky (rm -rf,
   // kill, sudo, files outside the project) here, so they are allowed at once. Only Claude's questions and, in Plan mode,
@@ -1423,7 +1538,7 @@ function startRuntime(convo) {
       allowDangerouslySkipPermissions: true,
       includePartialMessages: true,
       systemPrompt: { type: 'preset', preset: 'claude_code', append: chatSystemAppend(convo) },
-      ...(rt.mcp && { extraArgs: { 'mcp-config': rt.mcp } }),
+      extraArgs: { 'replay-user-messages': null, ...(rt.mcp && { 'mcp-config': rt.mcp }) }, // replays: when a queued message is read (claudeTook)
       pathToClaudeCodeExecutable: CLAUDE_BIN,
       env: withOwner(CLAUDE_ENV, 'chat', convo.id),
       canUseTool,
@@ -1443,6 +1558,7 @@ function startRuntime(convo) {
       for (const [pid, p] of rt.pending) p.resolve({ behavior: 'deny', message: 'Session closed' });
       if (!owned()) return;
       runtimes.delete(convo.id);
+      releaseQueue(convo.id);
       broadcast(convo.id, { t: 'busy', busy: false });
       broadcastConvos();
     }
@@ -1450,6 +1566,11 @@ function startRuntime(convo) {
 
   runtimes.set(convo.id, rt);
   return rt;
+}
+
+// The session that had these messages is gone: they are kept, shown as not sent.
+function releaseQueue(cid) {
+  if (queueOf(cid).length) setQueue(cid, queueOf(cid).map(({ id, text, files }) => ({ id, text, files })));
 }
 
 function handleMessage(convo, rt, m) {
@@ -1461,6 +1582,7 @@ function handleMessage(convo, rt, m) {
   switch (m.type) {
     case 'system':
       if (m.subtype === 'init') {
+        rt.idle = false; // a turn starts
         console.log(`[claude ${cid.slice(0, 8)}] init apiKeySource=${m.apiKeySource} model=${m.model}`);
         if (API_KEY_SOURCES.has(m.apiKeySource)) {
           emit(cid, { t: 'error', text: `Stopped: Claude was about to use an API key (${m.apiKeySource}), which bills API credits. Sign in with your Claude subscription in the Terminal (/login) instead.` });
@@ -1495,6 +1617,7 @@ function handleMessage(convo, rt, m) {
       if (m.error === 'rate_limit') usageLog.limitHit('claude', null);
       break;
     case 'user': {
+      if (m.isReplay) { claudeTook(convo, rt, m.uuid); break; }
       const content = m.message?.content;
       if (Array.isArray(content)) {
         for (const b of content) {
@@ -1508,26 +1631,36 @@ function handleMessage(convo, rt, m) {
       }
       break;
     }
-    case 'result':
-      rt.busy = false;
+    case 'result': {
+      rt.idle = true;
+      const stopped = rt.stopped;
+      rt.stopped = false;
       if (rt.media) emitShots(cid, rt.media);
       usageLog.tokens('claude', m.usage, 'chat', cid, { user: chatOwner(convo), model: chatModel(convo) });
       if (m.subtype === 'success' && !m.is_error) usageLog.limitCleared('claude');
       emit(cid, {
         t: 'result',
         ok: m.subtype === 'success' && !m.is_error,
-        text: m.subtype === 'success' ? '' : m.subtype,
+        text: m.subtype === 'success' || stopped ? '' : m.subtype, // the owner's own interrupt is no error
         // total_cost_usd is only an API-price estimate; on a subscription nothing is billed, so it isn't shown.
         ms: m.duration_ms,
         turns: m.num_turns,
       });
       convo.updatedAt = Date.now();
       saveConvos();
-      broadcast(cid, { t: 'busy', busy: false });
-      broadcastConvos();
+      settleBusy(convo);
+      // A waiting message starts the next turn at once. If none starts, the CLI ran it without a replay: it was read.
+      // (The result's queued_turn_count can't tell: it says 0 with one still waiting.)
+      if (rt.busy) setTimeout(() => {
+        if (runtimes.get(cid) !== rt || !rt.idle) return;
+        for (const x of queueOf(cid).filter((q) => q.uuid)) claudeTook(convo, rt, x.uuid);
+        rt.idle = true;
+        settleBusy(convo);
+      }, QUEUE_GRACE_MS).unref?.();
       // GitHub protocol: whatever this reply changed is committed and pushed.
       chatSync(cid, convo.cwd, `Chat: ${String(rt.lastUserText || 'update').replace(/\s+/g, ' ').slice(0, 72)}`);
       break;
+    }
   }
 }
 
@@ -1548,20 +1681,10 @@ function authHint(code) {
 }
 
 // ---------- non-Claude chats: one runAgentCli turn per message, its normalised events shown as chat events ----------
-const agentQueue = new Map(); // convo id -> [{text, images}] sent while a turn was running
-// Queued messages (sent while a turn runs) go together as the next turn: their texts joined, their images all attached.
-const takeQueued = (cid) => {
-  const q = agentQueue.get(cid)?.splice(0) || [];
-  return q.length ? { text: q.map((m) => m.text).join('\n\n'), images: q.flatMap((m) => m.images) } : null;
-};
 async function agentChatTurn(convo, text, files = []) {
+  if (agentTurns.has(convo.id)) return enqueue(convo, text, files);
   emit(convo.id, userEvent(text, files));
   const msg = { text: takeMergedRecap(convo) + text + attachmentNote(files), images: files.filter((f) => f.image).map((f) => f.path) };
-  if (agentTurns.has(convo.id)) {
-    if (!agentQueue.has(convo.id)) agentQueue.set(convo.id, []);
-    agentQueue.get(convo.id).push(msg);
-    return;
-  }
   const cid = convo.id;
   broadcast(cid, { t: 'busy', busy: true });
   for (let m = msg; m;) {
@@ -1572,7 +1695,7 @@ async function agentChatTurn(convo, text, files = []) {
     if (lim) {
       emit(cid, { t: 'error', until: lim.at, untilKnown: lim.known, text: `Not sent: ${lim.name} is at its usage limit${lim.known ? ' until {until}' : "; the reset time isn't known yet. Try again around {until}"}.` });
       emit(cid, { t: 'result', ok: false, text: 'rate_limited', ms: 0 });
-      m = takeQueued(cid);
+      m = takeWaiting(cid);
       continue;
     }
     agentTurns.set(cid, ac);
@@ -1611,24 +1734,28 @@ async function agentChatTurn(convo, text, files = []) {
     orch.recordLimit(res, agent, convo.model); // blocks/unblocks only this agent (tasks routed to it follow) and logs usage history
     if (res.outcome === 'auth_error') emit(cid, { t: 'error', text: `${a.label} is not signed in on this server. ${a.login}.` });
     else if (res.outcome === 'rate_limited') emit(cid, { t: 'error', text: `${a.label} hit its ${res.limitType ? windowLabel(res.limitType) : 'usage'} limit${res.resetsAt ? '; it resets {until}' : ''}.`, ...(res.resetsAt && { until: res.resetsAt, untilKnown: true }) });
-    else if (res.outcome === 'aborted') emit(cid, { t: 'notice', text: 'Interrupted' });
+    else if (res.outcome === 'aborted') { if (!queueOf(cid).some((x) => x.now)) emit(cid, { t: 'notice', text: 'Interrupted' }); }
     else if (res.outcome !== 'ok') emit(cid, { t: 'error', text: `${a.label} failed: ${String(res.text || res.stderr || res.outcome).trim().slice(-600)}` });
-    emit(cid, { t: 'result', ok: res.outcome === 'ok', text: res.outcome === 'ok' ? '' : res.outcome, ms: Date.now() - started, turns: res.numTurns });
+    emit(cid, { t: 'result', ok: res.outcome === 'ok', text: ['ok', 'aborted'].includes(res.outcome) ? '' : res.outcome, ms: Date.now() - started, turns: res.numTurns });
     agentTurns.delete(cid);
     convo.updatedAt = Date.now();
     saveConvos();
     chatSync(cid, convo.cwd, `Chat: ${String(next).replace(/\s+/g, ' ').slice(0, 72)}`);
-    m = res.outcome === 'aborted' ? null : takeQueued(cid);
+    m = takeWaiting(cid); // Stop has already handed what was waiting back to the composer
   }
-  agentQueue.delete(cid);
   broadcast(cid, { t: 'busy', busy: false });
   broadcastConvos();
 }
 
 // files: attachments already placed in the project (uploads.mjs placeUploads). The log shows them with the owner's text;
 // the agent gets the text plus where they are, and sees images directly (Claude: image blocks, Codex: -i).
+const claudeMessage = (text, files, extra) => {
+  const images = claudeImageBlocks(files);
+  return { type: 'user', ...extra, message: { role: 'user', content: images.length ? [{ type: 'text', text }, ...images] : text }, parent_tool_use_id: null };
+};
 const userEvent = (text, files) => ({ t: 'user', text, ...(files?.length && { attachments: files.map(attachmentView) }) });
-async function sendUserMessage(convo, text, files = []) {
+// hold: a message sent mid-reply is only queued (→ the item), for sendQueuedNow to put first.
+async function sendUserMessage(convo, text, files = [], { hold = false } = {}) {
   // A non-Claude chat depends only on its own agent: no Claude sign-in or limit check.
   if (chatAgent(convo) !== 'claude') return convo.mode === 'orchestrator' ? orchestratorTurn(convo, text, files) : agentChatTurn(convo, text, files);
   if (!onSubscription()) await refreshClaudeAuth();
@@ -1643,6 +1770,13 @@ async function sendUserMessage(convo, text, files = []) {
     return;
   }
   if (convo.mode === 'orchestrator') return orchestratorTurn(convo, text, files);
+  // Mid-reply: Claude reads it after the running step, in the same session (never a fresh one, which would end the reply).
+  const working = runtimes.get(convo.id);
+  if (working?.busy) {
+    const it = enqueue(convo, text, files, { claude: true });
+    if (!hold) giveClaude(working, it);
+    return it;
+  }
   // Orchestrator-style context control: a session that has grown past the limit is retired, and the next
   // message starts a fresh one carrying the project memory (.agent-orch/) and a recap of the recent chat.
   const merged = takeMergedRecap(convo);
@@ -1657,18 +1791,17 @@ async function sendUserMessage(convo, text, files = []) {
   }
   // A persona or MCP servers changed since the session started apply from the next message: a fresh runtime, same session.
   const live = runtimes.get(convo.id);
-  if (live && !live.busy && (live.persona !== personaOf(convo) || live.mcpSet !== mcpSet())) retireRuntime(runtimes, convo.id);
+  if (live && (live.persona !== personaOf(convo) || live.mcpSet !== mcpSet())) retireRuntime(runtimes, convo.id);
   const rt = runtimes.get(convo.id) || startRuntime(convo);
   rt.lastUserText = text;
-  if (!rt.busy || !rt.media) rt.media = mediaCollector(DATA, convo.cwd); // a queued message keeps the running turn's snapshot
+  rt.media = mediaCollector(DATA, convo.cwd);
   convo.updatedAt = Date.now();
   saveConvos();
   emit(convo.id, userEvent(text, files));
-  rt.busy = true;
+  Object.assign(rt, { busy: true, idle: false, stopped: false });
   broadcast(convo.id, { t: 'busy', busy: true });
   broadcastConvos();
-  const images = claudeImageBlocks(files);
-  rt.push({ type: 'user', message: { role: 'user', content: images.length ? [{ type: 'text', text: prompt }, ...images] : prompt }, parent_tool_use_id: null });
+  rt.push(claudeMessage(prompt, files));
 }
 
 const CHAT_CONTEXT_LIMIT = 120000; // tokens of context before a chat rolls over to a fresh session
@@ -1691,7 +1824,7 @@ function sendHistory(ws, convo, since) {
   const tail = boot === LOG_BOOT && Number(gen) === (logGen.get(convo.id) || 0) && bytes ? logSince(file, Number(bytes)) : null;
   const { events, start, end } = tail || logWindow(file);
   send(ws, {
-    t: 'history', cid: convo.id, events, ...(tail ? { since } : { start }), mark: logMark(convo.id, end), busy: chatBusy(convo),
+    t: 'history', cid: convo.id, events, ...(tail ? { since } : { start }), mark: logMark(convo.id, end), busy: chatBusy(convo), queued: queueView(convo.id),
     pending: rt ? [...rt.pending.values()].map((x) => x.req) : [],
     mode: convo.mode, agent: chatAgent(convo), model: convo.model, cwd: convo.cwd, commands: chatCommands(convo),
     orch: orch.convoSnapshot(convo, (pid) => { const had = ws.orchSent.has(pid); ws.orchSent.add(pid); return had; }),
@@ -1702,9 +1835,8 @@ const chatBusy = (c) => !!runtimes.get(c.id)?.busy || planning.has(c.id) || agen
 // main chat; with none left, its background work pauses (the folder and tasks are kept) and its live preview address is freed.
 function removeConvo(c, { keepPreview = false } = {}) {
   retireRuntime(runtimes, c.id);
-  agentQueue.delete(c.id);
+  dropQueued(c.id, queueOf(c.id));
   agentTurns.get(c.id)?.abort();
-  planQueue.delete(c.id);
   orch.abortPlan(c.id);
   const heir = convos.filter((x) => x.id !== c.id && x.cwd === c.cwd).sort((a, b) => a.createdAt - b.createdAt)[0];
   orch.detachConvo(c.id, heir?.id || null);
@@ -3249,28 +3381,31 @@ wss.on('connection', (ws, req) => {
         try { files = ids.length ? placeUploads(DATA, ids, convo.cwd) : []; }
         catch (e) { emit(convo.id, { t: 'error', text: `Couldn't attach the files: ${e?.message || e}` }); break; }
         if (!text.trim() && !files.length) break;
-        freshen(convo).then(() => sendUserMessage(convo, text, files)) // on the latest version only
+        // now: Cmd/Ctrl+Enter mid-reply, straight past the queue.
+        freshen(convo).then(async () => { // on the latest version only
+          if (!chatBusy(convo)) sendHeld(convo);
+          const it = await sendUserMessage(convo, text, files, { hold: !!msg.now });
+          if (msg.now && it?.id) await sendQueuedNow(convo, it.id);
+        })
           .catch((e) => emit(convo.id, { t: 'error', text: String(e?.message || e) }));
         break;
       }
       case 'perm_reply':
         answerPermission(convo, msg);
         break;
-      case 'interrupt': {
-        const rt = runtimes.get(convo.id);
-        if (planning.has(convo.id)) { planQueue.delete(convo.id); orch.abortPlan(convo.id); }
-        else if (agentTurns.has(convo.id)) { agentQueue.delete(convo.id); agentTurns.get(convo.id).abort(); }
-        else if (rt) {
-          for (const [pid, p] of rt.pending) {
-            p.resolve({ behavior: 'deny', message: 'Interrupted by user', interrupt: true });
-            broadcast(convo.id, { t: 'perm_done', pid, decision: 'cancelled' });
-          }
-          rt.pending.clear();
-          rt.q.interrupt().catch(() => {});
-          emit(convo.id, { t: 'notice', text: 'Interrupted' });
-        }
+      case 'interrupt':
+        stopReply(convo, ws).catch((e) => console.error('[chat] stop failed', convo.id, e));
         break;
-      }
+      case 'queue_now': // a queued message's Send now, Edit and Remove
+        sendQueuedNow(convo, msg.id).catch((e) => emit(convo.id, { t: 'error', text: String(e?.message || e) }));
+        break;
+      case 'queue_edit':
+      case 'queue_remove':
+        unqueue(convo, msg.id).then((it) => {
+          if (!it) send(ws, { t: 'queue_gone', cid: convo.id });
+          else if (msg.t === 'queue_edit') send(ws, { t: 'unqueued', cid: convo.id, edit: true, items: [{ text: it.text, attachments: it.files.map(attachmentView) }] });
+        }).catch((e) => console.error('[chat] unqueue failed', convo.id, e));
+        break;
       case 'set_mode':
         if (msg.mode === 'orchestrator' && !canOrchestrate(ws.user)) { send(ws, { t: 'error', text: NO_ORCH_MODE }); send(ws, { t: 'mode', cid: convo.id, mode: convo.mode }); break; }
         if (MODES.includes(msg.mode)) {
@@ -3304,7 +3439,13 @@ wss.on('connection', (ws, req) => {
         if ((convo.effort ?? null) !== was) broadcastConvos();
         // The Claude runtime is only kept while the chat is on Claude.
         if (agent === 'claude') runtimes.get(convo.id)?.q.setModel(convo.model || undefined).then(() => applyChatEffort(convo), () => {});
-        else if (runtimes.has(convo.id)) { retireRuntime(runtimes, convo.id); broadcastConvos(); }
+        else if (runtimes.has(convo.id)) { // what was waiting goes to the new agent
+          retireRuntime(runtimes, convo.id);
+          broadcast(convo.id, { t: 'busy', busy: false });
+          broadcastConvos();
+          releaseQueue(convo.id);
+          if (!chatBusy(convo)) sendHeld(convo);
+        }
         broadcast(convo.id, { t: 'model', agent, model: convo.model });
         break;
       }

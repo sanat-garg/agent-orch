@@ -75,7 +75,7 @@ test('one model pill: it opens the shared fallback sheet with a Model section; n
   const fn = appJs.slice(appJs.indexOf('function renderAgentPicker()'));
   const body = fn.slice(0, fn.indexOf('\n}\n'));
   assert.doesNotMatch(body, /AUTO_PICK|__auto/);
-  assert.match(appJs, /send\(\{ t: 'send', cid: state\.cid, text, \.\.\.\(attachments\.length && \{ attachments \}\) \}\)/);
+  assert.match(appJs, /send\(\{ t: 'send', cid: state\.cid, text, \.\.\.\(attachments\.length && \{ attachments \}\), \.\.\.\(now && \{ now \}\) \}\)/);
   assert.doesNotMatch(appJs, /autoDelegate|delegate\/preview|Forecast/);
   for (const gone of ['fbChip', 'modelPop', 'model-menu', 'renderFbChip', 'fitPick']) {
     const re = new RegExp(`(?<![\\w-])${gone}(?![\\w-])`);

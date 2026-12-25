@@ -1052,6 +1052,7 @@ function openConvo(cid) {
   state.cid = cid;
   history.replaceState(null, '', cid ? `#${cid}` : '#');
   resetMessages();
+  state.queued = []; // before setBusy, which draws it
   setBusy(false);
   $('gitPull').hidden = true; // the server re-sends it when this chat's folder is mid-check
   const since = restoreChat(cid);
@@ -2049,6 +2050,7 @@ function setBusy(b) {
   renderUsage();
   $('working').hidden = !b;
   updateSendButton();
+  renderQueued();
   clearInterval(workTimer);
   if (b) {
     state.workingSince = Date.now();
@@ -2063,6 +2065,65 @@ function setBusy(b) {
   } else {
     endLive();
   }
+}
+
+// ---------- queued messages (server.mjs chatQueue) ----------
+// A message sent while a reply runs waits above the composer until the agent gets it, then joins the chat. Send now
+// (or Cmd/Ctrl+Enter in the composer) interrupts the reply for it; Edit (or Up in the empty composer) and Stop bring
+// waiting messages back into the composer.
+const Q_ICON = {
+  edit: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  remove: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+};
+function queuedNote() {
+  if (!state.busy) return 'Not sent yet';
+  return $('mode').value === 'orchestrator' || parsePick($('model').value).agent !== 'claude' ? 'Queued until this reply finishes' : 'Queued until the current step finishes';
+}
+function renderQueued() {
+  const box = $('queuedMsgs'), items = state.queued || [];
+  // Rows are redrawn on every change: keep the keyboard focus on the same button.
+  const f = box.contains(document.activeElement) ? [document.activeElement.closest('li')?.dataset.id, document.activeElement.dataset.act] : null;
+  box.hidden = !items.length;
+  const list = el('ul', 'q-list');
+  for (const it of items) {
+    const li = el('li', 'q-item'), files = it.attachments?.length || 0;
+    li.dataset.id = it.id;
+    const text = el('span', 'q-text', it.text.trim() || it.attachments.map((a) => a.name).join(', '));
+    text.title = it.text;
+    li.append(text);
+    if (files && it.text.trim()) li.append(el('span', 'q-files', `${files} file${files === 1 ? '' : 's'}`));
+    const btn = (act, cls, label, icon) => {
+      const b = el('button', cls, icon ? '' : label);
+      b.type = 'button';
+      b.dataset.act = act;
+      b.disabled = !!it.now;
+      if (icon) { b.innerHTML = icon; b.setAttribute('aria-label', label); b.title = label; }
+      b.onclick = () => { if (!send({ t: `queue_${act}`, cid: state.cid, id: it.id })) toast('Not connected, reconnecting', { kind: 'error' }); };
+      li.append(b);
+      return b;
+    };
+    btn('now', 'btn small q-now', it.now ? 'Sending…' : 'Send now').title = state.busy ? 'Interrupt the reply and send this now' : 'Send this now';
+    btn('edit', 'icon-btn', 'Edit queued message', Q_ICON.edit);
+    btn('remove', 'icon-btn', 'Remove queued message', Q_ICON.remove);
+    list.append(li);
+  }
+  box.replaceChildren(el('div', 'q-note', queuedNote()), list);
+  if (f) { const b = box.querySelector(`li[data-id="${f[0]}"] [data-act="${f[1]}"]`); if (b) b.focus({ preventScroll: true }); else if (!items.length) focusComposer(); }
+  $('chatView').style.setProperty('--queued-h', `${box.hidden ? 0 : box.offsetHeight + 4}px`); // lifts the scroll-to-latest button
+  scrollDown();
+}
+// Messages taken back from the queue go in front of whatever is being typed (of their own chat's draft, if it isn't open).
+function restoreQueued({ cid, items, edit }) {
+  const join = (rest) => [...items.map((x) => x.text), rest].filter((x) => x?.trim()).join('\n\n');
+  if (cid !== state.cid) return void store.set('cw.draft.' + cid, join(store.get('cw.draft.' + cid)));
+  input.value = join(input.value);
+  for (const a of items.flatMap((x) => x.attachments || [])) {
+    if (ATT.list.length < ATT.max && !ATT.list.some((x) => x.id === a.id)) ATT.list.push({ key: ++ATT.seq, ...a, status: 'ready', preview: a.image ? mediaUrl(a.image.id) : null });
+  }
+  renderAttTray();
+  input.dispatchEvent(new Event('input')); // autosize, Send button, saved draft
+  if (edit) input.focus({ preventScroll: true }); else focusComposer(); // Stop doesn't bring up a phone's keyboard
+  input.setSelectionRange(input.value.length, input.value.length);
 }
 
 // ---------- composer ----------
@@ -2231,11 +2292,18 @@ input.addEventListener('input', () => {
   renderSlash();
 });
 const coarse = matchMedia('(pointer: coarse)').matches;
+let skipQueue = false;
 input.addEventListener('keydown', (e) => {
   if (slashKey(e)) return;
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !coarse) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (!coarse || e.metaKey || e.ctrlKey)) {
     e.preventDefault();
+    skipQueue = e.metaKey || e.ctrlKey; // mid-reply: past the queue, like Send now
     $('composer').requestSubmit();
+    skipQueue = false; // the submit handler has read it
+  }
+  if (e.key === 'ArrowUp' && !input.value && !e.shiftKey && !e.altKey && state.queued?.length) { // the newest waiting message, to edit
+    e.preventDefault();
+    send({ t: 'queue_edit', cid: state.cid, id: state.queued.at(-1).id });
   }
   if (e.key === 'Tab' && e.shiftKey) {
     e.preventDefault();
@@ -2354,6 +2422,7 @@ function pickFile(f) {
 addEventListener('resize', () => { if (!$('slashPop').hidden) placeMenu($('slashPop'), input.closest('.box')); });
 $('composer').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const now = skipQueue && state.busy;
   stopDictation(true);
   hideSlash();
   const text = input.value.trim();
@@ -2406,7 +2475,7 @@ $('composer').addEventListener('submit', async (e) => {
       naming.toast?.close();
     }
   }
-  if (!send({ t: 'send', cid: state.cid, text, ...(attachments.length && { attachments }) })) {
+  if (!send({ t: 'send', cid: state.cid, text, ...(attachments.length && { attachments }), ...(now && { now }) })) {
     // Keep the text (under this chat's draft key, which reconnect restores) rather than lose it.
     store.set('cw.draft.' + state.cid, input.value);
     add(el('div', 'notice error', 'Not connected, reconnecting. Your message was kept.'));
@@ -3957,6 +4026,7 @@ function onServer(msg) {
     if (!hashRoute.ready) { hashRoute.ready = true; if (hashRoute.task) showTask(hashRoute.task); hashRoute.task = null; }
     return;
   }
+  if (msg.t === 'unqueued') return restoreQueued(msg); // even when another chat was opened meanwhile
   if (msg.cid && msg.cid !== state.cid) return;
   // A logged chat event (server.mjs emit) moves the drawn view's mark; while a restored view waits for its history, that
   // history brings the event, so it isn't drawn twice.
@@ -3984,6 +4054,7 @@ function onServer(msg) {
       state.mark = msg.mark;
       // Tool calls still running from before a reload.
       for (const req of msg.pending) showPerm(req);
+      state.queued = msg.queued || [];
       setBusy(msg.busy);
       setModeUI(msg.mode || 'bypassPermissions');
       setPick(pickVal(msg));
@@ -4001,6 +4072,13 @@ function onServer(msg) {
       break;
     case 'busy':
       setBusy(msg.busy);
+      break;
+    case 'queued':
+      state.queued = msg.items;
+      renderQueued();
+      break;
+    case 'queue_gone':
+      toast('Too late to change: that message was just picked up');
       break;
     case 'gitpull':
       showGitPull(msg);

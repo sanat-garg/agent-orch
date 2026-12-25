@@ -248,6 +248,8 @@
           <span class="ob-label">Pause</span>
         </button>
       </div>
+      <!-- Messages sent while a reply runs, until the agent gets them (app.js renderQueued). -->
+      <section class="queued" id="queuedMsgs" aria-label="Queued messages" hidden></section>
       <form class="composer" id="composer">
         <div class="box">
           <!-- Attachments waiting to go with the next message (app.js ATT): images as thumbnails, other files as chips. -->

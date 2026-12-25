@@ -3321,7 +3321,7 @@ wss.on('connection', (ws, req) => {
   send(ws, { t: 'convos', convos: convos.map(publicConvo) });
   if (history.length) send(ws, { t: 'mtick', s: history[history.length - 1], sampleMs: SAMPLE_MS });
   send(ws, { t: 'usage', usage });
-  version.ready.then(() => send(ws, { t: 'version', running: version.running() }));
+  version.ready.then(() => send(ws, { t: 'version', running: version.running(), maxAttachments: MAX_ATTACHMENTS }));
 
   ws.on('message', (raw) => {
     let msg;

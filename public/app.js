@@ -2184,7 +2184,9 @@ function addAttachments(files) {
     ATT.waiting.push([a, f]);
   }
   pumpAttachments();
-  if (skipped) toast(`Up to ${ATT.max} attachments per message; ${skipped} left out`, { kind: 'error' });
+  if (skipped && ATT.max < 100) toast(`${skipped} left out. agent-orch takes ${ATT.max} files per message until it restarts, then 100.`,
+    { kind: 'error', duration: 15000, ...(document.documentElement.dataset.role !== 'user' && { action: 'Restart now', run: () => $('updateRestart').click() }) });
+  else if (skipped) toast(`Up to ${ATT.max} attachments per message; ${skipped} left out`, { kind: 'error' });
   renderAttTray();
   updateSendButton();
 }
@@ -4058,7 +4060,7 @@ function onServer(msg) {
     if (msg.alert) toast(msg.alert, { kind: 'error' });
     return applyUpdateStatus(msg);
   }
-  if (msg.t === 'version') return onVersion(msg.running);
+  if (msg.t === 'version') { ATT.max = msg.maxAttachments || 10; return onVersion(msg.running); } // a server older than this page keeps only the first 10
   if (msg.t === 'ext') return window.Ext?.changed(msg.kind); // skills/MCP/subagents/personas changed (ext.js)
   if (msg.t === 'previews') return window.Previews?.changed(true); // a live preview or domain changed (previews.js)
   if (msg.t === 'convos') {

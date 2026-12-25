@@ -413,6 +413,30 @@ for (const [label, vp, extra] of [['desktop', { width: 1280, height: 860 }, {}],
   });
 }
 
+test('a server from before the 100-file limit: the page stops at its 10, says so and offers the restart', { skip: noBrowser, timeout: 60000 }, async () => {
+  const p = await page({ width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  try {
+    assert.equal(await p.evaluate(() => ATT.max), 100); // what this server says
+    await p.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      server.onMessage((m) => { try { const f = JSON.parse(m); if (f.t === 'version') { delete f.maxAttachments; return ws.send(JSON.stringify(f)); } } catch {} ws.send(m); });
+    });
+    let restarts = 0;
+    await p.route('**/api/restart-now', (r) => { restarts++; return r.fulfill({ status: 202, json: {} }); });
+    await p.reload();
+    await p.waitForFunction(() => !document.getElementById('app').inert && ATT.max === 10);
+    await p.evaluate(() => addAttachments(Array.from({ length: 25 }, (_, i) => new File([`row ${i}`], `sheet-${i}.csv`, { type: 'text/csv' }))));
+    await p.waitForFunction(() => document.querySelectorAll('#attTray .att-item.ready').length === 10);
+    const note = p.locator('.toast-error');
+    assert.match(await note.textContent(), /15 left out\. agent-orch takes 10 files per message until it restarts, then 100\./);
+    if (process.env.ATT_SHOTS) await p.screenshot({ path: path.join(process.env.ATT_SHOTS, 'attachments-old-server-phone.png') });
+    await note.getByRole('button', { name: 'Restart now' }).click();
+    await p.waitForTimeout(300);
+    assert.equal(restarts, 1);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.context().close(); }
+});
+
 test('390px: the tray and the + (the phone\'s attach button) fit; no sideways scroll', { skip: noBrowser, timeout: 60000 }, async () => {
   const p = await page({ width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   try {

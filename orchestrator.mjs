@@ -166,6 +166,8 @@ export const TASKS_FORMAT = `Emit work as a fenced block exactly like this (stri
 - \`capabilities\` (optional): \`["browser"]\` only for tasks that must use a real web browser (a web app with no API);
   omit it otherwise. Such a task runs on a machine with Chromium, on a persistent browser profile the owner signs in to:
   \`identity\` names it (default "default"); tasks sharing a profile run one at a time.
+- Every task has the owner's installed skills and connectors (MCP servers). When the owner names one, or one clearly
+  fits, name it in that task's prompt ("Use the <name> skill", "Use the <name> connector").
 - Each task is run by a FRESH Claude Code session with no memory of this conversation. It will read
   .agent-orch/BRIEF.md and .agent-orch/CONTEXT.md, so put durable context there and keep each prompt self-contained.
 - Never repeat work that is already queued, running, or done.

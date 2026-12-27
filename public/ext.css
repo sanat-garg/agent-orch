@@ -1,10 +1,10 @@
-/* Skills & tools sheet (#extModal, ext.js) and the composer's persona chip. Uses app.css tokens. */
+/* Skills & connectors sheet (#extModal, ext.js) and the composer's persona chip. Uses app.css tokens. */
 /* The selected tab thumb: --panel on the --raised track is 1.05:1 in dark, so dark gets its own (UI-REVIEW #28). */
 :root { --seg-on: var(--panel); }
 @media (prefers-color-scheme: dark) {
   :root { --seg-on: #45423c; }
 }
-.modal-panel.ext { width: min(620px, 100%); height: min(760px, calc(100dvh - 48px)); }
+.modal-panel.ext { overflow: hidden; width: min(620px, 100%); height: min(760px, calc(100dvh - 48px)); }
 .ext-tabs { display: flex; gap: 2px; margin: 0 20px 10px; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--raised); flex: none; }
 .ext-tabs button { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--muted); height: 30px; padding: 0 8px; border-radius: 7px; cursor: pointer; font: inherit; font-size: 13px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ext-tabs button:hover { color: var(--text); }
@@ -142,3 +142,24 @@
 .ext-preview dd.mono { font-family: var(--mono); font-size: 12.5px; max-height: 220px; overflow: auto; }
 .ext-note.ext-warn { color: var(--warn); }
 .ext-body.ext-drop { outline: 2px dashed var(--accent); outline-offset: -6px; border-radius: 12px; }
+/* Connectors: the Claude account's own list under the owner's, and a connector's sign-in in its editor */
+.ext-account { margin-top: 28px; }
+.ext-account-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.ext-account-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.ext-account-head .link-btn { flex: none; font-size: 13px; color: var(--accent-ink); }
+.ext-account a { color: var(--accent-ink); }
+.ext-fixed { min-height: 48px; padding: 8px 14px; }
+.ext-fixed .ext-tag { flex: none; }
+.ext-choices + .ext-choices { margin-top: 2px; }
+.ext-signin > strong { font-size: 13px; font-weight: 600; }
+.ext-signin .ext-acts { margin: 4px 0; }
+.ext-own summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 4px 0; }
+.ext-own small { display: block; margin: 4px 0 8px; overflow-wrap: anywhere; }
+.ext-own input + input { margin-top: 8px; }
+@media (pointer: coarse) {
+  .ext-account-head .link-btn { min-height: 44px; }
+  .ext-own summary { min-height: 44px; display: flex; align-items: center; }
+}
+/* The composer's button: its label goes first when the window is narrow. */
+@media (max-width: 1100px) { .tools-l { display: none; } }
+@media (max-width: 420px) { .ext-tabs button { flex: 1 1 auto; padding: 0 4px; } } /* all four names fit in full */

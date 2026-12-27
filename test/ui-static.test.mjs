@@ -114,7 +114,7 @@ test('the sidebar gear opens Settings: a sound switch, parallel tasks (what can 
   assert.deepEqual(sections, ['Account', 'Alerts', 'Tasks', 'Browser', 'Agents', 'This project']);
   // Every heading has a one-line hint right under it (#481).
   assert.equal((sheet.slice(0, sheet.indexOf('id="extModal"')).match(/class="st-sec"[^>]*>[^<]+<\/h3>\s*<p class="st-hint">[^<]+<\/p>/g) || []).length, 5);
-  // Skills & tools is one row (a summary line) that opens the sheet, whose tabs hold the four kinds.
+  // Skills & connectors is one row (a summary line) that opens the sheet, whose tabs hold the four kinds.
   assert.deepEqual([...sheet.matchAll(/data-ext-open="(\w+)"/g)].map((m) => m[1]), ['skills']);
   assert.match(sheet, /id="stExtSummary"/);
   assert.match(sheet, /<div class="modal sheet" id="extModal" hidden>[\s\S]*role="tablist"[\s\S]*id="extBody" role="tabpanel"/);

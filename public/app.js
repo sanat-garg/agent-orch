@@ -2662,6 +2662,7 @@ $('plusSheet').addEventListener('click', (e) => {
   if (what === 'photo') $('attImgInput').click();
   else if (what === 'file') $('attInput').click();
   else if (what === 'dictate') toggleDictation();
+  else if (what === 'tools') window.Ext?.open();
   else openMenuFrom($(what), $('plusBtn'));
 });
 document.addEventListener('keydown', (e) => {
@@ -10835,6 +10836,7 @@ const PAL_ACTIONS = [
   ['Schedules', () => $('schedBtn').click(), '#schedBtn'],
   ['Credentials', () => $('credBtn').click(), '#credBtn'],
   ['Live previews', () => $('previewsBtn').click(), '#previewsBtn'],
+  ['Skills & connectors', () => window.Ext?.open(), () => me.user?.role !== 'user'],
   ['Settings', () => openSettings(), '#settingsBtn'],
   ['Usage', () => openUsage(), '#usageCard'],
 ];

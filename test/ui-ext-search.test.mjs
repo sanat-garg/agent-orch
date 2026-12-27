@@ -1,4 +1,4 @@
-// Skills & tools search (ext.js) in a real browser against server.mjs (temporary HOME, data and port; no orchestrator).
+// Skills & connectors search (ext.js) in a real browser against server.mjs (temporary HOME, data and port; no orchestrator).
 // The fixture holds 26 local skills (Claude, Codex or both) and 14 synced ones from the Claude account, plus MCP servers
 // and personas: the search matches names and descriptions case-insensitively, the All/Local/Synced filter uses each
 // skill's source, counts read "n of total", no matches differs from an empty library, Clear resets, the field keeps
@@ -196,10 +196,10 @@ test('search skills by name and description, filter by source, then open a filte
   await page.locator('#extBody .ext-list').waitFor();
   assert.equal(await page.locator('#extBody .ext-src').count(), 0, 'source filter is for skills only');
   assert.equal(await page.locator('#extBody .ext-q').inputValue(), '');
-  assert.equal(await page.getAttribute('#extBody .ext-q', 'placeholder'), 'Search MCP servers');
+  assert.equal(await page.getAttribute('#extBody .ext-q', 'placeholder'), 'Search connectors');
   await page.locator('#extBody .ext-q').fill('context7.com');
   assert.deepEqual(await names(page), ['context7'], 'the URL is what the row shows');
-  assert.equal(await count(page), '1 of 2 servers');
+  assert.equal(await count(page), '1 of 2 connectors');
   const sw = page.locator('#extBody .ext-item .st-switch');
   await sw.click(); // toggling a filtered server still saves and keeps the filter
   await page.waitForFunction(() => EX.data.mcp.find((s) => s.name === 'context7').enabled === false);

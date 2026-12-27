@@ -253,16 +253,21 @@ send `tar -czf - . | curl -T - -H "Authorization: Bearer $TOKEN" "https://<this 
 hashed, and Revoke in the same section stops one at once. Clients that can't send a custom header, such as claude.ai connectors,
 can't connect yet.
 
-## Skills, MCP servers, subagents and personas
+## Skills, connectors, subagents and personas
 
-**Settings → Skills & tools** (the sidebar gear) has one tab for each:
+**Skills & connectors** (in the composer, the phone's **+** sheet, or Settings) has one tab for each:
 
 - **Skills** are instructions, plus any files they need, that an agent loads when a task calls for them. They are
   saved where the CLIs look for them: `~/.claude/skills/<name>/SKILL.md` for Claude Code and `~/.codex/skills/<name>/`
   for Codex. Chats, tasks and the Terminal all use them. Skills you installed by hand show up there too. You can write
   one, or import a folder from GitHub (for example `https://github.com/anthropics/skills/tree/main/skills/pdf`). An
   import is a shallow, sparse clone of just that folder, so private repos work with your git credentials.
-- **MCP servers** give agents extra tools. They are saved in `data/extensions/mcp.json` and started for every chat
+- **Connectors** (MCP servers) give agents extra tools. **Add connector** lists apps that connect with one sign-in, such
+  as Notion, Linear and Canva; you can also paste any server's URL or a command to run here. Services that don't let apps
+  register themselves (Google, GitHub) need a client ID of your own, or can be added to your Claude account on claude.ai:
+  its connectors are listed too, and only Claude uses them. A signed-in connector's tokens stay on this server
+  (`data/extensions/connectors.json`): runs, on workers too, reach it through `/connector/<id>` with a key of its own,
+  and agent-orch renews the sign-in (`connectors.mjs`). Connectors are saved in `data/extensions/mcp.json` and started for every chat
   turn and task run on this server. They reach the CLIs through `0600` files, never command-line arguments:
   Claude gets `--mcp-config data/extensions/claude-mcp.json` and Codex gets `-p agent-orch`
   (`~/.codex/agent-orch.config.toml`). The page shows saved env values and headers as `••••••`.
@@ -306,7 +311,7 @@ passwords or one-time codes; when a site needs a sign-in it stops and asks you.
 
 **The approval gate** (`gate.mjs`, `gate-proxy.mjs`, `approvals.mjs`). In task runs, the Playwright MCP and every
 connector run behind `gate-proxy.mjs`, a stdio MCP proxy. A connector is an MCP server with **Outbound tools** filled
-in under Settings → Skills & tools. Everything runs without asking **except** what you disallow under
+in under Settings → Skills & connectors. Everything runs without asking **except** what you disallow under
 **Settings → Browser → Don't allow**, one rule per line:
 
 - a site or URL (`bank.example.com`, `*.shop.com`, `example.com/admin`): opening it, and acting on its pages;

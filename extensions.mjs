@@ -1,4 +1,4 @@
-// Skills, MCP servers, subagents and personas the owner adds from the UI (Settings → Skills & tools).
+// Skills, MCP servers, subagents and personas the owner adds from the UI (Settings → Skills & connectors).
 // Skills and subagents live where the CLIs discover them, so every Claude/Codex session on this machine (chats, tasks,
 // the web terminal) sees them and ones installed by hand show up too:
 //   skills    ~/.claude/skills/<name>/SKILL.md (Claude) and ~/.codex/skills/<name>/SKILL.md (Codex), plus any other files
@@ -197,7 +197,7 @@ export function readZip(buf) {
 
 export const CODEX_PROFILE = 'agent-orch';
 
-export function createExtensions({ dataDir, home = os.homedir(), claudeDir, codexDir, gitBin = 'git', importTimeoutMs = 120_000, fetch: fetchImpl = globalThis.fetch } = {}) {
+export function createExtensions({ dataDir, home = os.homedir(), claudeDir, codexDir, gitBin = 'git', importTimeoutMs = 120_000, fetch: fetchImpl = globalThis.fetch, relayBase = null } = {}) {
   const claude = claudeDir || process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), codexHome = codexDir || path.join(home, '.codex');
   const roots = { claude: path.join(claude, 'skills'), codex: path.join(codexHome, 'skills') };
   const agentsDir = path.join(claude, 'agents');
@@ -532,7 +532,11 @@ export function createExtensions({ dataDir, home = os.homedir(), claudeDir, code
   // ---------- MCP servers (agent-orch's own list, handed to each run)
   const readMcp = () => { const j = readJson(mcpFile, null); return Array.isArray(j?.servers) ? j.servers : []; };
   const writeMcp = (servers) => writeAtomic(mcpFile, JSON.stringify({ servers }, null, 2));
-  const publicMcp = (s) => ({ ...s, env: masked(s.env), headers: masked(s.headers), commandLine: s.type === 'stdio' ? joinCommand([s.command, ...(s.args || [])]) : '',
+  // A connector the owner signed in to (connectors.mjs): s.oauth {id, key, origin}. Runs talk to the head's relay, which
+  // holds the tokens: on this machine at relayBase, on a worker at the origin the owner signed in from.
+  const relayed = (s, base = null) => { if (!s.oauth) return s; const { oauth, ...r } = s; return { ...r, url: `${base || oauth.origin}/connector/${oauth.id}`, headers: { Authorization: `Bearer ${oauth.key}` } }; };
+  let mcpInfo = () => null; // connectors.mjs info(): {signedIn, ownClient, status}
+  const publicMcp = ({ oauth, ...s }) => ({ ...s, ...(s.type === 'http' && mcpInfo({ ...s, oauth })), env: masked(s.env), headers: masked(s.headers), commandLine: s.type === 'stdio' ? joinCommand([s.command, ...(s.args || [])]) : '',
     gated: s.type !== 'sse' && !!(s.browser || s.outbound?.length), ungatedOutbound: s.type === 'sse' && !!s.outbound?.length });
   function saveMcp(b = {}) {
     const servers = readMcp();
@@ -551,6 +555,7 @@ export function createExtensions({ dataDir, home = os.homedir(), claudeDir, code
       const url = text(b.url, 2000, 'URL');
       try { if (!/^https?:$/.test(new URL(url).protocol)) throw 0; } catch { throw new Error('Add the server URL (http or https)'); }
       Object.assign(s, { url, headers: parsePairs(b.headers, ':', old?.headers, 'header') });
+      if (old?.oauth && type === 'http' && old.url === url) s.oauth = old.oauth; // another URL is another service: sign in again
     }
     // A connector: its tools named here (or ending in *) are outbound and held for the owner in task runs (gate.mjs).
     // A stdio or http connector is gated (gate-proxy.mjs); an sse one keeps its list and stays out of gated runs.
@@ -578,6 +583,13 @@ export function createExtensions({ dataDir, home = os.homedir(), claudeDir, code
     changed('mcp');
     return publicMcp(s);
   }
+  function setMcpAuth(name, oauth) {
+    const servers = readMcp(), s = servers.find((x) => x.name === name);
+    if (!s) throw new Error('No such server');
+    if (oauth) s.oauth = oauth; else delete s.oauth;
+    writeMcp(servers);
+    changed('mcp');
+  }
   // The servers a run on `agent` gets: Claude → an SDK/--mcp-config mcpServers record, codex → config.toml tables; null for none.
   // run.browser ({identity, outputDir, home?, headed?}, a task with the browser capability) adds the Playwright MCP on
   // that identity's persistent profile (browser.mjs), replacing an owner server of the same name; codex waits its
@@ -587,7 +599,7 @@ export function createExtensions({ dataDir, home = os.homedir(), claudeDir, code
   // gets a stdio entry for the proxy. gate-proxy.mjs doesn't speak sse, so a gated run leaves out an sse server with
   // `outbound` tools and tells run.onWithheld (or run.gate.onWithheld) (name, reason).
   function mcpFor(agent, run = null) {
-    let on = readMcp().filter((s) => s.enabled !== false && (s.agents || SKILL_AGENTS).includes(agent) && (agent !== 'codex' || s.type !== 'sse'));
+    let on = readMcp().filter((s) => s.enabled !== false && (s.agents || SKILL_AGENTS).includes(agent) && (agent !== 'codex' || s.type !== 'sse')).map((s) => relayed(s, relayBase));
     if (run?.browser) on = [...on.filter((s) => s.name !== BROWSER_MCP), { name: BROWSER_MCP, env: {}, browser: true, ...browserServer({ home, ...run.browser }) }];
     if (run?.gate) {
       on = on.filter((s) => {
@@ -602,7 +614,7 @@ export function createExtensions({ dataDir, home = os.homedir(), claudeDir, code
         ? [`command = ${tomlVal(s.command)}`, `args = ${tomlVal(s.args || [])}`, ...(Object.keys(s.env || {}).length ? [`env = ${tomlVal(s.env)}`] : []),
           ...(s.holdSec ? [`tool_timeout_sec = ${s.holdSec}`] : []), ...(s.startupSec ? [`startup_timeout_sec = ${s.startupSec}`] : [])]
         : [`url = ${tomlVal(s.url)}`, ...(Object.keys(s.headers || {}).length ? [`http_headers = ${tomlVal(s.headers)}`] : [])])].join('\n'));
-      return `# Written by agent-orch (Settings → Skills & tools) for its codex runs (codex -p ${CODEX_PROFILE}). Changes here are overwritten.\n\n${toml.join('\n\n')}\n`;
+      return `# Written by agent-orch (Settings → Skills & connectors) for its codex runs (codex -p ${CODEX_PROFILE}). Changes here are overwritten.\n\n${toml.join('\n\n')}\n`;
     }
     return Object.fromEntries(on.map((s) => [s.name, s.type === 'stdio'
       ? { type: 'stdio', command: s.command, args: s.args || [], ...(Object.keys(s.env || {}).length && { env: s.env }) }
@@ -702,7 +714,7 @@ export function createExtensions({ dataDir, home = os.homedir(), claudeDir, code
       const abs = path.join(agentsDir, `${a.file}.md`), st = fs.statSync(abs);
       return { name: a.file, abs, size: st.size, mtime: st.mtimeMs };
     });
-    const mcp = readMcp().filter((s) => s.enabled !== false);
+    const mcp = readMcp().filter((s) => s.enabled !== false).map((s) => relayed(s));
     const key = JSON.stringify([skills.map((s) => [s.agent, s.name, s.files.map((f) => [f.path, f.size, f.mtime, f.x])]), agents.map((a) => [a.name, a.size, a.mtime]), mcp]);
     if (built?.key === key) return built.info;
     const where = new Map(), skipped = [];
@@ -818,7 +830,8 @@ export function createExtensions({ dataDir, home = os.homedir(), claudeDir, code
 
   return {
     list, listSkills, saveSkill, removeSkill, importSkill, previewSkill, installSkill, listAgents, saveAgent, removeAgent,
-    saveMcp, removeMcp, setMcpEnabled, mcpFor, mcpRun, savePersona, removePersona, persona, personaPrompt,
+    servers: readMcp, server: (name) => readMcp().find((s) => s.name === name) || null, setMcpInfo: (fn) => { mcpInfo = fn; },
+    saveMcp, removeMcp, setMcpEnabled, setMcpAuth, mcpFor, mcpRun, savePersona, removePersona, persona, personaPrompt,
     syncInfo, syncBundle, applyBundle, synced,
     onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
   };

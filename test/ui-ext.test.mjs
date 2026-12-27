@@ -1,4 +1,4 @@
-// Settings → Skills & tools (ext.js) in a real browser against server.mjs (temporary HOME, data and port; no
+// Settings → Skills & connectors (ext.js) in a real browser against server.mjs (temporary HOME, data and port; no
 // orchestrator): a skill, an MCP server and a persona are added from the sheet, secrets come back masked, the composer's
 // persona chip appears and sets the chat's persona, and on a phone the editor fits the screen with Save in reach.
 import { test, before, after } from 'node:test';
@@ -87,6 +87,7 @@ test('add a skill, an MCP server and a persona, then pick the persona for the ch
 
   await page.click('#extTab-mcp');
   await page.click('#extBody .ext-acts .btn.primary');
+  await page.click('#extBody .ext-choice >> text=Another connector');
   await page.click('.ext-starters .chip >> nth=0'); // the Playwright example
   await page.fill('textarea[name="env"]', 'TOKEN=very-secret');
   await page.click('.ext-form-acts button[type="submit"]');
@@ -145,13 +146,13 @@ test('375×667: the editor fits the screen and Save stays on screen', { skip, ti
   await ctx.close();
 });
 
-test('closing Skills & tools returns to Settings only when it was opened from there (UI-REVIEW #33)', { skip, timeout: 60000 }, async () => {
+test('closing Skills & connectors returns to Settings only when it was opened from there (UI-REVIEW #33)', { skip, timeout: 60000 }, async () => {
   const { page, errors, ctx } = await open({ width: 1280, height: 860 });
   for (const close of ['#extModal .m-head .icon-btn[data-close]', '#extBackSettings']) {
     await page.click('#settingsBtn');
     await page.click('[data-ext-open="skills"]');
     await saved(page);
-    assert.equal(await page.locator('#settingsModal').isHidden(), true, 'the Skills & tools sheet replaces Settings');
+    assert.equal(await page.locator('#settingsModal').isHidden(), true, 'the Skills & connectors sheet replaces Settings');
     assert.equal(await page.locator('#extBackSettings').isVisible(), true, '"‹ Settings" shows');
     await page.click(close);
     assert.equal(await page.locator('#extModal').isHidden(), true);

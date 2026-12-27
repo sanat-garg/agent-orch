@@ -1,6 +1,6 @@
 'use strict';
-// ---------- Skills & tools: skills, MCP servers, subagents and personas (server: extensions.mjs, /api/ext*) ----------
-// Settings → Skills & tools opens the sheet (#extModal) on one kind's tab: its list, and an editor that takes the list's
+// ---------- Skills & connectors: skills, connectors (MCP servers), subagents and personas (server: extensions.mjs, connectors.mjs, /api/ext*) ----------
+// The composer's #toolsBtn, the phone's '+' sheet, the palette or Settings opens the sheet (#extModal) on one kind's tab: its list, and an editor that takes the list's
 // place (Back, Cancel or Esc returns, asking first when something was typed). The composer's persona chip (#personaChip)
 // picks the open chat's persona, or the next new chat's. Loaded after app.js and uses its helpers ($, el, api, toast,
 // store, state, currentConvo, menuOpt, bindMenu, openSettings, closeSettings, CM).
@@ -9,9 +9,9 @@ const EX_KINDS = {
   skills: { label: 'Skills', one: 'skill', many: 'skills', key: (s) => s.folder,
     sub: 'Instructions, and any files they need, that an agent loads when a task calls for them. Saved in ~/.claude/skills and ~/.codex/skills, so chats, tasks and the Terminal all use them. Skills synced from your Claude account show here too.',
     empty: 'No skills yet. Add one from GitHub or a .zip file (drop it here), or write your own.' },
-  mcp: { label: 'MCP servers', one: 'server', many: 'servers', key: (s) => s.name,
-    sub: 'Servers that give agents extra tools: a browser, a database, docs, other apps. agent-orch starts the ones that are on for its chat turns and task runs on this server (not for the Terminal), so each uses some memory while they run.',
-    empty: 'No MCP servers yet.' },
+  mcp: { label: 'Connectors', one: 'connector', many: 'connectors', key: (s) => s.name,
+    sub: 'Connect your apps, such as Notion or Linear, so chats and Orchestrator tasks can use them. The ones switched on are available in every project.',
+    empty: 'No connectors yet.' },
   agents: { label: 'Subagents', one: 'subagent', many: 'subagents', key: (a) => a.file,
     sub: 'Specialists Claude Code can hand part of a task to, each with its own instructions, tools and model. Saved in ~/.claude/agents. Claude Code only: Codex has no subagents.',
     empty: 'No subagents yet.' },
@@ -21,8 +21,26 @@ const EX_KINDS = {
 };
 const EX_AGENT_NAMES = { claude: 'Claude', codex: 'Codex' };
 const EX_SOURCES = [['all', 'All'], ['local', 'Local'], ['synced', 'Synced']]; // the skills search's source filter
-const EX_MCP_TYPES = [['stdio', 'Command'], ['http', 'HTTP'], ['sse', 'SSE']];
+const EX_MCP_TYPES = [['http', 'URL'], ['stdio', 'Command'], ['sse', 'SSE (older)']];
 const EX_MODELS = [['', 'Default'], ['inherit', 'Same as the chat'], ['fable', 'Fable'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
+// Hosted servers that let agent-orch register itself, so connecting is one sign-in (checked 2026-12-27: each one's OAuth
+// metadata has a registration_endpoint; Hugging Face answers without a sign-in).
+const EX_CONNECTORS = [
+  ['Notion', 'Pages and databases', 'https://mcp.notion.com/mcp'],
+  ['Linear', 'Issues and projects', 'https://mcp.linear.app/mcp'],
+  ['Canva', 'Designs', 'https://mcp.canva.com/mcp'],
+  ['Atlassian', 'Jira and Confluence', 'https://mcp.atlassian.com/v1/mcp'],
+  ['Airtable', 'Bases and records', 'https://mcp.airtable.com/mcp'],
+  ['Stripe', 'Payments and customers', 'https://mcp.stripe.com'],
+  ['Intercom', 'Conversations and contacts', 'https://mcp.intercom.com/mcp'],
+  ['Zapier', 'Actions in thousands of apps', 'https://mcp.zapier.com/api/mcp/mcp'],
+  ['Sentry', 'Errors and releases', 'https://mcp.sentry.dev/mcp'],
+  ['Supabase', 'Databases', 'https://mcp.supabase.com/mcp'],
+  ['Vercel', 'Deployments and logs', 'https://mcp.vercel.com'],
+  ['Cloudflare', 'Workers, DNS and analytics', 'https://mcp.cloudflare.com/mcp'],
+  ['Hugging Face', 'Models, datasets and papers', 'https://huggingface.co/mcp'],
+];
+const EX_ACCOUNT_URL = 'https://claude.ai/settings/connectors';
 const EX_MCP_EXAMPLES = [
   { label: 'Playwright (browser)', name: 'playwright', type: 'stdio', commandLine: 'npx -y @playwright/mcp@latest --headless' },
   { label: 'Context7 (library docs)', name: 'context7', type: 'http', url: 'https://mcp.context7.com/mcp' },
@@ -52,15 +70,15 @@ function exApply(r) {
   exCounts();
   exRenderChip();
 }
-// Settings → Agents → Skills & tools: one line summing up what is set up ("2 skills · 1 MCP server"), enabled MCP servers only.
+// Settings → Agents → Skills & connectors: one line summing up what is set up ("2 skills · 1 connector"), connectors that are on only.
 function exCounts() {
   if (!EX.data) return;
-  const names = { skills: ['skill', 'skills'], mcp: ['MCP server', 'MCP servers'], agents: ['subagent', 'subagents'], personas: ['persona', 'personas'] };
+  const names = { skills: ['skill', 'skills'], mcp: ['connector', 'connectors'], agents: ['subagent', 'subagents'], personas: ['persona', 'personas'] };
   const parts = Object.entries(names).map(([k, [one, many]]) => {
     const list = EX.data[k] || [], n = k === 'mcp' ? list.filter((s) => s.enabled !== false).length : list.length;
     return n ? `${n} ${n === 1 ? one : many}` : null;
   }).filter(Boolean);
-  $('stExtSummary').textContent = parts.length ? parts.join(' · ') : 'Skills, MCP servers, subagents and personas';
+  $('stExtSummary').textContent = parts.length ? parts.join(' · ') : 'Skills, connectors, subagents and personas';
 }
 
 // ----- sheet
@@ -132,7 +150,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.target.closest?.('.ext-q') && e.target.value) exClearSearch(); // Esc in a search clears it first
   else exClose();
 }, true);
-// Settings → Skills & tools rows (their counts load with the sheet).
+// Settings → Skills & connectors rows (their counts load with the sheet).
 for (const b of document.querySelectorAll('[data-ext-open]')) b.addEventListener('click', () => { closeSettings(); exOpen(b.dataset.extOpen, { fromSettings: true }); });
 $('settingsBtn').addEventListener('click', () => exLoad());
 
@@ -157,13 +175,13 @@ function exTop() {
   top.dataset.tab = EX.tab;
   top.append(el('p', 'ext-sub', k.sub));
   const acts = el('div', 'ext-acts');
-  acts.append(EX.tab === 'skills' ? exBtn('Add skill', 'btn small primary', () => exEdit(null, 'add')) : exBtn(`New ${k.one}`, 'btn small primary', () => exEdit(null)));
+  acts.append(EX.tab === 'skills' || EX.tab === 'mcp' ? exBtn(`Add ${k.one}`, 'btn small primary', () => exEdit(null, 'add')) : exBtn(`New ${k.one}`, 'btn small primary', () => exEdit(null)));
   top.append(acts);
   const bar = el('div', 'ext-search');
   bar.setAttribute('role', 'search');
   const field = el('div', 'ext-search-field');
   field.insertAdjacentHTML('beforeend', '<svg class="ext-search-ico" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>');
-  const q = exInput('q', EX.q[EX.tab] || '', { placeholder: `Search ${k.label.toLowerCase().replace('mcp', 'MCP')}`, type: 'search' });
+  const q = exInput('q', EX.q[EX.tab] || '', { placeholder: `Search ${k.label.toLowerCase()}`, type: 'search' });
   q.className = 'ext-q';
   q.setAttribute('aria-label', `Search ${k.label}`);
   q.setAttribute('enterkeyhint', 'search');
@@ -224,6 +242,7 @@ function exResults(top, res) {
       frag.append(ul);
     }
   }
+  if (EX.tab === 'mcp') frag.append(exAccount());
   // A reload (the server's change notice after a save) rebuilds the rows: keep focus on the same row's button.
   const had = res.contains(document.activeElement) ? document.activeElement : null, key = had?.closest('.ext-item')?.querySelector('.ext-open')?.dataset.key;
   res.replaceChildren(frag);
@@ -265,6 +284,11 @@ function exRow(it) {
   open.onclick = () => exEdit(it);
   li.append(open);
   if (EX.tab === 'mcp') {
+    if (it.enabled !== false && it.status?.state === 'signin') {
+      const go = exBtn('Sign in', 'btn small ext-copy', () => exConnect(it.name, go));
+      go.setAttribute('aria-label', `Sign in to ${it.name}`);
+      li.append(go);
+    }
     const sw = el('input', 'st-switch');
     sw.type = 'checkbox';
     sw.setAttribute('role', 'switch');
@@ -285,6 +309,11 @@ function exRow(it) {
     copy.setAttribute('aria-label', `Copy ${it.name}`);
     copy.title = 'Start a new persona from this one';
     li.append(copy);
+  } else if (EX.tab === 'skills') {
+    const use = exBtn('Use', 'btn small ext-copy', () => exUseSkill(it));
+    use.setAttribute('aria-label', `Use ${it.name} in this chat`);
+    use.title = 'Add it to your message';
+    li.append(use);
   } else li.classList.add('no-switch');
   return li;
 }
@@ -292,10 +321,102 @@ function exTags(it) {
   const agents = (list) => (list || []).map((a) => EX_AGENT_NAMES[a] || a);
   if (EX.tab === 'skills') return [...(it.source === 'synced' ? ['Synced'] : []), ...agents(it.agents), ...(it.files > 1 ? [`${it.files} files`] : [])];
   if (EX.tab === 'agents') return it.model ? [EX_MODELS.find(([v]) => v === it.model)?.[1] || it.model] : [];
-  if (EX.tab === 'mcp') return [EX_MCP_TYPES.find(([v]) => v === it.type)?.[1] || it.type, ...agents(it.agents)];
+  if (EX.tab === 'mcp') return [...exStatusTag(it), ...((it.agents || []).length === 1 ? [`${agents(it.agents)[0]} only`] : [])];
   const n = state.convos.filter((c) => c.persona === it.id).length;
   return n ? [`${n} chat${n > 1 ? 's' : ''}`] : [];
 }
+
+// ----- connectors: sign-in, state, and the ones the Claude account brings
+const exTools = (n) => `${n} tool${n === 1 ? '' : 's'}`;
+const exStatusTag = (it) => {
+  if (it.enabled === false) return ['Off'];
+  const s = it.status;
+  if (it.type !== 'http') return [it.type === 'stdio' ? 'Runs on this server' : 'SSE'];
+  return s?.state === 'ok' ? [`Connected · ${exTools(s.tools)}`] : s?.state === 'error' ? ["Couldn't connect"] : s?.state === 'signin' ? [] : it.signedIn ? ['Signed in'] : [];
+};
+// Checks a connector and, when it wants one, sends the owner to its sign-in in a new tab, opened during the tap because
+// browsers block later ones. In the phone app, or with the tab blocked, this page goes there; the callback page leads back.
+const exStandalone = () => navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+const exTab = () => { const w = exStandalone() ? null : window.open('', '_blank'); if (w) w.opener = null; return w; };
+async function exConnect(name, btn, { tab = exTab(), ...opts } = {}) {
+  const label = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = 'Connecting…'; }
+  try {
+    const r = await api(`/api/ext/connect/${encodeURIComponent(name)}`, 'POST', opts);
+    if (r.authorize) { if (tab && !tab.closed) tab.location.replace(r.authorize); else location.href = r.authorize; }
+    else { tab?.close(); toast(`${name} is connected: ${exTools(r.tools)}`, { kind: 'success' }); }
+    exApply(r);
+    exRender();
+    return true;
+  } catch (e) {
+    tab?.close();
+    toast(e.message, { kind: 'error', duration: 12000 });
+    return false;
+  } finally { if (btn?.isConnected) { btn.disabled = false; btn.textContent = label; } }
+}
+async function exAddConnector([label, , url], btn) {
+  const mine = (EX.data?.mcp || []).find((s) => s.url === url);
+  const tab = exTab();
+  let name = mine?.name;
+  if (!mine) {
+    const base = label.replace(/\W+/g, ''), taken = new Set((EX.data?.mcp || []).map((s) => s.name));
+    name = base;
+    for (let i = 2; taken.has(name); i++) name = `${base}${i}`;
+    try { exApply(await api('/api/ext/mcp', 'POST', { name, type: 'http', url, enabled: true, agents: ['claude', 'codex'] })); }
+    catch (e) { tab?.close(); return toast(`Couldn't add ${label}: ${e.message}`, { kind: 'error' }); }
+  }
+  await exConnect(name, btn, { tab });
+  if (EX.edit?.mode === 'add') { EX.edit = null; EX.dirty = false; exRender(); }
+}
+// "From your Claude account": Claude Code loads these by itself in every chat and task it runs. Read when the tab shows.
+const EXA = { data: null, busy: false };
+async function exLoadAccount(refresh = false) {
+  if (EXA.busy) return;
+  EXA.busy = true;
+  if (refresh) exRender();
+  try { EXA.data = await api(`/api/ext/account${refresh ? '?refresh=1' : ''}`); } catch (e) { EXA.data = { list: EXA.data?.list || [], error: e.message }; }
+  EXA.busy = false;
+  exRender();
+}
+function exAccount() {
+  if (!EXA.data && !EXA.busy) exLoadAccount();
+  const sec = el('section', 'ext-account'), head = el('div', 'ext-account-head'), d = EXA.data;
+  const again = exBtn(EXA.busy ? 'Checking…' : 'Refresh', 'link-btn', () => exLoadAccount(true));
+  again.disabled = EXA.busy;
+  head.append(el('h3', null, 'From your Claude account'), again);
+  const p = el('p', 'ext-sub', 'Claude uses these in every chat and task already. Codex can’t. Add Gmail, Google Drive and others on ');
+  const a = el('a', null, 'claude.ai');
+  Object.assign(a, { href: EX_ACCOUNT_URL, target: '_blank', rel: 'noopener' });
+  p.append(a, ', then press Refresh.');
+  sec.append(head, p);
+  const words = (EX.q.mcp || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const list = (d?.list || []).filter((c) => words.every((w) => `${c.name}\n${c.url}`.toLowerCase().includes(w)));
+  if (list.length) {
+    const ul = el('ul', 'ext-list');
+    ul.setAttribute('aria-label', 'Connectors from your Claude account');
+    for (const c of list) {
+      const li = el('li', 'ext-item ext-fixed'), main = el('span', 'ext-main'), name = el('strong', null, c.name);
+      name.title = c.name;
+      main.append(name);
+      li.append(main, el('span', 'ext-tag', { ok: 'Connected', signin: 'Sign in on claude.ai' }[c.state] || "Couldn't connect"));
+      ul.append(li);
+    }
+    sec.append(ul);
+  } else sec.append(el('p', 'ext-empty', !d ? 'Checking your Claude account…' : d.error ? `Couldn't check: ${d.error}` : words.length ? 'None match.' : 'None yet.'));
+  return sec;
+}
+// Puts the skill in the message box, before what is already typed; in Orchestrator Mode the planner passes it to its tasks.
+function exUseSkill(s) {
+  EX.fromSettings = false;
+  exClose();
+  if (typeof setView === 'function' && !$('input').offsetParent) setView('chat');
+  const i = $('input');
+  i.value = `Use the ${s.name} skill: ${i.value}`;
+  i.dispatchEvent(new Event('input', { bubbles: true }));
+  i.focus();
+  i.setSelectionRange(i.value.length, i.value.length);
+}
+$('toolsBtn').addEventListener('click', () => exOpen());
 
 // ----- editor
 function exField(label, input, hint) {
@@ -361,7 +482,7 @@ function exEdit(item, mode = null) {
   back.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>';
   back.append(el('span', null, k.label));
   back.setAttribute('aria-label', `Back to ${k.label}`);
-  const title = { add: 'Add a skill', import: 'Add a skill from GitHub', preview: `Install ${item?.name}`, copy: `Copy of ${item?.name}` }[mode] || (item ? item.name : `New ${k.one}`);
+  const title = { add: `Add a ${k.one}`, import: 'Add a skill from GitHub', preview: `Install ${item?.name}`, copy: `Copy of ${item?.name}` }[mode] || (item ? item.name : `New ${k.one}`);
   const readOnly = !!item?.readOnly || mode === 'add';
   head.append(back, el('h3', null, title));
   form.append(head);
@@ -394,22 +515,27 @@ function exBack() {
   const row = key != null && $('extBody').querySelector(`.ext-open[data-key="${CSS.escape(key)}"]`);
   (row || $('extBody').querySelector('.ext-acts button'))?.focus();
 }
+// A list of choices; choice(label, hint, onclick(button), tag?) adds a row.
+function exChoices(f, label) {
+  const ul = el('ul', 'ext-list ext-choices');
+  ul.setAttribute('aria-label', label);
+  f.append(ul);
+  return (name, hint, onclick, tag) => {
+    const li = el('li', 'ext-item no-switch'), b = exBtn('', 'ext-open ext-choice', () => onclick(b)), main = el('span', 'ext-main');
+    main.append(el('strong', null, name), el('small', null, hint));
+    b.append(main);
+    if (tag) b.append(el('span', 'ext-tag', tag));
+    b.insertAdjacentHTML('beforeend', '<svg class="ext-chev" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>');
+    li.append(b);
+    ul.append(li);
+  };
+}
 function exSkillFields(f, s, mode) {
   if (mode === 'add') {
-    const ul = el('ul', 'ext-list ext-choices');
-    ul.setAttribute('aria-label', 'Ways to add a skill');
-    const choice = (label, hint, onclick) => {
-      const li = el('li', 'ext-item no-switch'), b = exBtn('', 'ext-open ext-choice', onclick), main = el('span', 'ext-main');
-      main.append(el('strong', null, label), el('small', null, hint));
-      b.append(main);
-      b.insertAdjacentHTML('beforeend', '<svg class="ext-chev" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>');
-      li.append(b);
-      ul.append(li);
-    };
+    const choice = exChoices(f, 'Ways to add a skill');
     choice('From a GitHub link', 'A repository, a folder in one, or a SKILL.md. For example from github.com/anthropics/skills.', () => exEdit(null, 'import'));
     choice('Upload a .zip or .skill file', 'A folder with a SKILL.md, zipped. You can also drop the file onto the skills list.', () => exPickFile());
     choice('Create from scratch', 'Write the instructions yourself.', () => exEdit(null));
-    f.append(ul);
     return;
   }
   if (mode === 'import') {
@@ -442,7 +568,18 @@ function exSkillFields(f, s, mode) {
   if (s?.files > 1) f.append(el('p', 'ext-note', `This skill has ${s.files - 1} more file${s.files > 2 ? 's' : ''} (scripts or references). Saving keeps them.`));
   f.append(exAgentsBox(s?.agents || ['claude', 'codex']));
 }
-function exMcpFields(f, s, _mode, form) {
+function exMcpFields(f, s, mode, form) {
+  if (mode === 'add') {
+    const app = exChoices(f, 'Apps to connect');
+    for (const c of EX_CONNECTORS) {
+      const mine = (EX.data?.mcp || []).find((x) => x.url === c[2]);
+      app(c[0], c[1], (b) => { if (!b.disabled) { b.disabled = true; exAddConnector(c, null).finally(() => { b.disabled = false; }); } }, mine ? (mine.status?.state === 'signin' ? 'Not signed in' : 'Added') : '');
+    }
+    const other = exChoices(f, 'Other ways to add a connector');
+    other('Another connector', 'Any MCP server: paste its URL, or a command to run on this server.', () => exEdit(null));
+    other('Gmail, Google Drive, Slack and more', 'Add them to your Claude account on claude.ai. They appear here by themselves, for Claude.', () => window.open(EX_ACCOUNT_URL, '_blank', 'noopener'));
+    return;
+  }
   if (!s) f.append(exChips('Examples', EX_MCP_EXAMPLES, (x) => {
     form.elements.name.value = x.name;
     form.querySelector(`input[name="type"][value="${x.type}"]`).checked = true;
@@ -451,12 +588,12 @@ function exMcpFields(f, s, _mode, form) {
     EX.dirty = true;
     sync();
   }));
-  f.append(exField('Name', exInput('name', s?.name, { placeholder: 'e.g. playwright', maxLength: 64 }), 'Letters, numbers, - and _. Its tools show up as mcp__<name>__<tool>.'));
+  f.append(exField('Name', exInput('name', s?.name, { placeholder: 'e.g. notion', maxLength: 64 }), 'Letters, numbers, - and _. Its tools show up as mcp__<name>__<tool>.'));
   const type = el('fieldset', 'ext-seg');
   type.append(el('legend', null, 'Connects with'));
   for (const [v, label] of EX_MCP_TYPES) {
     const l = el('label'), r = el('input');
-    Object.assign(r, { type: 'radio', name: 'type', value: v, checked: (s?.type || 'stdio') === v });
+    Object.assign(r, { type: 'radio', name: 'type', value: v, checked: (s?.type || 'http') === v });
     l.append(r, el('span', null, label));
     type.append(l);
   }
@@ -478,11 +615,27 @@ function exMcpFields(f, s, _mode, form) {
   Object.assign(sw, { type: 'checkbox', name: 'enabled', checked: s ? s.enabled !== false : true });
   sw.setAttribute('role', 'switch');
   on.append(el('span', null, 'On'), sw);
-  f.append(cmd, env, outbound, url, headers, agents, on);
+  // Sign-in: a saved URL connector's state, and the client id for a service that doesn't let apps register themselves.
+  const signIn = el('div', 'ext-field ext-signin');
+  if (s?.type === 'http') {
+    const st = s.status?.state, id = exInput('clientId', '', { mono: true, placeholder: s.ownClient ? 'Saved' : 'Client ID' }), secret = exInput('clientSecret', '', { mono: true, type: 'password', placeholder: 'Client secret (if it has one)' });
+    for (const [i, label] of [[id, 'Client ID'], [secret, 'Client secret']]) { i.setAttribute('aria-label', label); i.autocomplete = 'off'; }
+    const acts = el('div', 'ext-acts');
+    acts.append(exBtn(s.signedIn ? 'Sign in again' : 'Sign in', 'btn small', (e) => exConnect(s.name, e.currentTarget, { signIn: true, clientId: id.value.trim(), clientSecret: secret.value.trim() })));
+    if (s.signedIn) acts.append(exBtn('Sign out', 'btn small', async () => {
+      try { exApply(await api(`/api/ext/connect/${encodeURIComponent(s.name)}`, 'DELETE')); EX.edit = null; EX.dirty = false; exRender(); toast(`Signed out of ${s.name}`); } catch (e) { toast(e.message, { kind: 'error' }); }
+    }));
+    const own = el('details', 'ext-own');
+    own.append(el('summary', null, 'Use my own client ID'), el('small', null, `Only for services that don't let apps register themselves, such as Google and GitHub. Create one in its developer settings with this redirect URL: ${location.origin}/oauth/connector`), id, secret);
+    own.open = !!s.ownClient;
+    signIn.append(el('strong', null, 'Sign-in'), el('small', null, st === 'ok' ? `Connected, with ${exTools(s.status.tools)}.` : st === 'error' ? s.status.error : s.signedIn ? 'Signed in.' : 'Not signed in. Some connectors need no sign-in, or take a key under Headers.'), acts, own);
+  }
+  f.append(url, signIn, cmd, env, headers, outbound, agents, on);
   const sync = () => {
-    const t = form.querySelector('input[name="type"]:checked')?.value || 'stdio';
+    const t = form.querySelector('input[name="type"]:checked')?.value || 'http';
     cmd.hidden = env.hidden = t !== 'stdio';
     url.hidden = headers.hidden = t === 'stdio';
+    signIn.hidden = t !== 'http' || !s || s.type !== 'http';
     sseNote.hidden = t !== 'sse';
     const codex = agents.querySelector('input[value="codex"]');
     codex.disabled = t === 'sse';
@@ -535,7 +688,7 @@ function exCopyName(name) {
 async function exSubmit(form, item, mode, save, err) {
   if (EX.saving) return;
   const fd = new FormData(form), body = {};
-  for (const [k, v] of fd.entries()) if (k !== 'agents' && k !== 'enabled') body[k] = v;
+  for (const [k, v] of fd.entries()) if (!['agents', 'enabled', 'clientId', 'clientSecret'].includes(k)) body[k] = v;
   if (form.querySelector('fieldset.ext-agents')) body.agents = fd.getAll('agents');
   if (EX.tab === 'mcp') body.enabled = !!form.elements.enabled?.checked;
   if (mode === 'import') body.preview = true;
@@ -617,7 +770,7 @@ async function exDelete(item) {
   const n = tab === 'personas' ? state.convos.filter((c) => c.persona === item.id).length : 0;
   const ask = {
     skills: `Delete the skill ${name}? Its folder is removed for ${(item.agents || []).map((a) => EX_AGENT_NAMES[a]).join(' and ')}.`,
-    mcp: `Remove the MCP server ${name}? Chats and tasks stop starting it.`,
+    mcp: `Remove ${name}? Chats and tasks can't use it any more${item.signedIn ? ', and its sign-in is forgotten' : ''}.`,
     agents: `Delete the subagent ${name}?`,
     personas: `Delete the persona ${name}?${n ? ` ${n} chat${n > 1 ? 's' : ''} using it go back to no persona.` : ''}`,
   }[tab];

@@ -1996,7 +1996,7 @@ details.dr-more[open] > summary { margin-bottom: 12px; }
   #composer .box:focus-within { box-shadow: none; }
   #composer .controls, #composer .controls .left { display: contents; }
   #composer .att-tray { grid-area: tray; padding: 0 2px 4px; }
-  #attBtn, #modeChip, #effChip, #personaChip { display: none; }
+  #attBtn, #toolsBtn, #modeChip, #effChip, #personaChip { display: none; }
   #plusBtn { grid-area: plus; display: grid; place-items: center; width: 30px; padding: 0; border-radius: 50%; }
   #plusBtn, #modelChip { border-color: transparent; background: none; color: var(--muted); }
   #plusBtn:active, #modelChip:active, #plusBtn[aria-expanded="true"] { background: var(--raised); color: var(--text); }

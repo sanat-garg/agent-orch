@@ -7,7 +7,7 @@ import vm from 'node:vm';
 
 const read = (f) => fs.readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
 const html = read('index.html'), appJs = read('app.js'), css = read('app.css');
-const sheet = html.slice(html.indexOf('id="settingsModal"'), html.indexOf('<!-- Skills & tools'));
+const sheet = html.slice(html.indexOf('id="settingsModal"'), html.indexOf('<!-- Skills & connectors'));
 
 test('Settings has exactly one sound control, a switch, with a hint pointing to Machines', () => {
   const controls = [...sheet.matchAll(/<(input|select|button|textarea)\b[^>]*>/g)].map((m) => m[0]);

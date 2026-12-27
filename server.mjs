@@ -33,6 +33,7 @@ import { WS_PATH, PAIR_PATH, CLAIM_PATH, WHOAMI_PATH, EXT_PATH, GIT_PATH } from 
 import { createClusterGit } from './cluster-git.mjs';
 import { createRemoteLogins } from './remote-login.mjs';
 import { createExtensions } from './extensions.mjs';
+import { createConnectors } from './connectors.mjs';
 import { createPush, checkSub } from './push.mjs';
 import { createAgentShare, wireAgentShare, shareTargets } from './agent-share.mjs';
 import { saveUpload, readUpload, placeUploads, attachmentView, attachmentNote, claudeImageBlocks, codexImages, MAX_ATTACHMENTS } from './uploads.mjs';
@@ -899,8 +900,18 @@ const chatCommands = (c) => (chatAgent(c) === 'claude' ? slashCmds.chat.get(c.id
 const subscribers = new Map(); // convo id -> Set<ws>
 const allClients = new Set();
 
-// ---------- Skills, MCP servers, subagents and personas (extensions.mjs; Settings → Skills & tools) ----------
-const ext = createExtensions({ dataDir: DATA });
+// ---------- Skills, MCP servers, subagents and personas (extensions.mjs; Settings → Skills & connectors) ----------
+const ext = createExtensions({ dataDir: DATA, relayBase: `http://127.0.0.1:${PORT}` });
+// Connector sign-ins (connectors.mjs): the OAuth flow, the relay runs reach them through, and the Claude account's own.
+const connectors = createConnectors({ dataDir: DATA, ext, log: (m) => console.log(`[connectors] ${m}`),
+  onChange: () => { for (const ws of allClients) send(ws, { t: 'ext', kind: 'mcp' }); },
+  listAccount: async () => {
+    const r = await runHelper(CLAUDE_BIN, ['mcp', 'list'], { env: CLAUDE_ENV, cwd: os.tmpdir(), timeoutMs: 45_000 });
+    if (r.error || r.timedOut || r.code) throw new Error(r.error?.message || (r.timedOut ? 'Claude Code took too long to answer' : r.stderr.trim().split('\n').pop() || `Claude Code exited (${r.code})`));
+    return r.stdout;
+  } });
+ext.setMcpInfo(connectors.info);
+ext.onChange((kind) => { if (kind === 'mcp') connectors.prune(); });
 
 // ---------- Live previews (previews.mjs): https://<slug>.<domain> per project, served from its main tree via Caddy ----------
 // Status changes reach every client as the chats' `preview` field plus {t:'previews'} (the Live previews manager refetches).
@@ -2125,6 +2136,8 @@ async function handleRequest(req, res) {
 
   // Deploys from another machine: bearer token or upload ticket, no session (deploy.mjs).
   if (deployApi.handle(req, res, url)) return;
+  // A signed-in connector's relay (its key) and sign-in callback (its one-time state): connectors.mjs.
+  if (connectors.handle(req, res, url)) return;
   // An agent publishing its project (bin/preview.mjs): this boot's key, and only from this machine (never through Caddy).
   if (p === '/api/agent/preview' && req.method === 'POST') {
     const key = Buffer.from(String(req.headers['x-agent-orch-key'] || ''));
@@ -2967,6 +2980,21 @@ async function handleRequest(req, res) {
   // answers {preview: {id, name, description, files, exists}}; POST /api/ext/import {id, agents, replace} installs it.
   // Every write answers with the new lists; a rejected one is a 400 with the reason.
   if (p === '/api/ext' && req.method === 'GET') return json(res, 200, ext.list());
+  // Connectors: GET /api/ext/account[?refresh=1] → the Claude account's {list, error}; POST /api/ext/connect/<name> {signIn?,
+  // clientId?, clientSecret?} → {connected, tools} or {authorize: <url for the browser>}; DELETE signs out.
+  if (p === '/api/ext/account' && req.method === 'GET') return json(res, 200, await connectors.accountConnectors(url.searchParams.has('refresh')));
+  const cxm = p.match(/^\/api\/ext\/connect\/([\w-]{1,64})$/);
+  if (cxm) {
+    try {
+      if (req.method === 'DELETE') connectors.signOut(cxm[1]);
+      else if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });
+      const r = req.method === 'POST' ? await connectors.connect(cxm[1], { ...(await readBody(req)), origin: `${isHttps(req) ? 'https' : 'http'}://${req.headers.host}` }) : {};
+      return json(res, 200, { ...r, ...ext.list('mcp') });
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      return json(res, 400, { error: e.message, ...(e.needsClient && { needsClient: true, redirect: e.redirect }) });
+    }
+  }
   const exm = p.match(/^\/api\/ext\/(skills|agents|mcp|personas|import)(?:\/([\w.-]{1,100}))?$/);
   if (exm) {
     const [, kind, name] = exm;
@@ -2990,6 +3018,7 @@ async function handleRequest(req, res) {
           if (using.length) { saveConvos(); broadcastConvos(); }
         }
       } else return json(res, 405, { error: 'Method not allowed' });
+      if (kind === 'mcp' && item?.type === 'http' && item.enabled) connectors.check(item.name).catch(() => {}); // its row says whether it answers or wants a sign-in
       return json(res, 200, { item: item ?? null, ...ext.list() });
     } catch (e) {
       if (e instanceof HttpError) throw e;

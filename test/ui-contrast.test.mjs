@@ -82,7 +82,7 @@ test('filled buttons use --accent-strong, not --accent', () => {
   assert.match(rule('.send'), /background:\s*var\(--accent-strong\)/);
 });
 
-test('dark theme: the Stats and Skills & tools selected tab has its own --seg-on thumb (UI-REVIEW #28)', () => {
+test('dark theme: the Stats and Skills & connectors selected tab has its own --seg-on thumb (UI-REVIEW #28)', () => {
   for (const file of ['stats.css', 'ext.css']) {
     const t = themes(fs.readFileSync(path.join(ROOT, 'public', file), 'utf8')).dark;
     const segOn = t['--seg-on'];
